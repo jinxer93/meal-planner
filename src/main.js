@@ -134,28 +134,29 @@ function renderLogin() {
 }
 
 function renderShell() {
-  const isAdmin = state.membership.role === 'admin'
   app.innerHTML = `
     <main class="shell stack">
-      <header class="topbar">
-        <div>
-          <h1 class="brand">${escapeHtml(state.household.name)}</h1>
-          <div class="muted">${escapeHtml(state.membership.display_name)} · ${escapeHtml(state.membership.role)}</div>
-        </div>
-      </header>
-      <section id="view" class="stack" aria-live="polite"></section>
       <nav class="tabs" aria-label="Main navigation">
         <button class="tab" data-view="planner" type="button">Planner</button>
         <button class="tab" data-view="catalog" type="button">Meals</button>
         <button class="tab" data-view="suggestions" type="button">Suggestions</button>
-        <button class="tab" data-view="household" type="button">Household</button>
       </nav>
+
+      <section id="view" class="stack" aria-live="polite"></section>
+
+      <footer class="account-footer">
+        <div class="account-details">
+          <h1 class="brand">${escapeHtml(state.household.name)}</h1>
+          <div class="muted">${escapeHtml(state.membership.display_name)} · ${escapeHtml(state.membership.role)}</div>
+        </div>
+        <button class="btn ghost small household-open" data-view="household" type="button">Household</button>
+      </footer>
     </main>`
+
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', async () => {
     state.view = button.dataset.view
     await loadView()
   }))
-  if (!isAdmin) document.querySelector('[data-view="catalog"]').textContent = 'Meals'
 }
 
 async function loadView() {
