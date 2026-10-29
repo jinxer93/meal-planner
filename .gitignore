@@ -1,0 +1,24 @@
+# Dependencies and build output
+dist/
+node_modules/
+.next/
+
+# Local environment configuration
+.env
+.env.local
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs, temporary and recovery files
+*.log
+*.tmp
+*.bak
+*.patch
+*.before-*
+*.broken-*
+*.backup
+*.bak

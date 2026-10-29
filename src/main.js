@@ -1,0 +1,540 @@
+﻿import './styles.css'
+import { supabase, unwrap } from './supabase.js'
+import { localISO, sevenDays, addDays, formatDay } from './date.js'
+import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
+
+const app = document.querySelector('#app')
+const categories = ['breakfast', 'lunch', 'dinner']
+
+const state = {
+  session: null,
+  user: null,
+  household: null,
+  membership: null,
+  members: [],
+  startDate: localISO(),
+  view: 'planner',
+  meals: [],
+  selections: [],
+  suggestions: [],
+  comments: [],
+  revisions: []
+}
+
+function titleCase(value) {
+  return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+function currentSelection(date, category) {
+  return state.selections.find(x => x.service_date === date && x.category === category)
+}
+
+function mealName(id) {
+  return state.meals.find(x => x.id === id)?.name || 'Unknown meal'
+}
+
+async function init() {
+  const { data: { session } } = await supabase.auth.getSession()
+  await acceptSession(session)
+  supabase.auth.onAuthStateChange((_event, nextSession) => {
+    queueMicrotask(() => acceptSession(nextSession))
+  })
+}
+
+async function acceptSession(session) {
+  state.session = session
+  state.user = session?.user || null
+  if (!session) {
+    renderLogin()
+    return
+  }
+  try {
+    await loadContext()
+    renderShell()
+    await loadView()
+  } catch (error) {
+    renderFatal(error)
+  }
+}
+
+async function loadContext() {
+  const memberships = unwrap(await supabase
+    .from('household_members')
+    .select('household_id,user_id,role,display_name,joined_at')
+    .eq('user_id', state.user.id)
+    .limit(1))
+
+  if (!memberships.length) throw new Error('Your account is not assigned to a household.')
+  state.membership = memberships[0]
+
+  const households = unwrap(await supabase
+    .from('households')
+    .select('id,name,max_members,created_at')
+    .eq('id', state.membership.household_id)
+    .limit(1))
+
+  if (!households.length) throw new Error('Household not found.')
+  state.household = households[0]
+
+  state.members = unwrap(await supabase
+    .from('household_members')
+    .select('user_id,role,display_name')
+    .eq('household_id', state.household.id)
+    .order('joined_at'))
+}
+
+function renderLogin() {
+  app.innerHTML = `
+    <main class="auth">
+      <section class="card stack" aria-labelledby="login-title">
+        <div>
+          <h1 id="login-title" class="brand">Home Meal Planner</h1>
+          <p class="muted">Private access for household members.</p>
+        </div>
+        <form id="login-form" class="stack">
+          <label>Email<input name="email" type="email" autocomplete="username" required></label>
+          <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+          <button class="btn" type="submit">Sign in</button>
+          <p id="login-error" class="muted" role="alert"></p>
+        </form>
+      </section>
+    </main>`
+
+  document.querySelector('#login-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    const button = event.submitter
+    setBusy(button, true, 'Signing in...')
+    const form = new FormData(event.currentTarget)
+    const { error } = await supabase.auth.signInWithPassword({
+      email: String(form.get('email')).trim(),
+      password: String(form.get('password'))
+    })
+    setBusy(button, false)
+    if (error) document.querySelector('#login-error').textContent = error.message
+  })
+}
+
+function renderShell() {
+  const isAdmin = state.membership.role === 'admin'
+  app.innerHTML = `
+    <main class="shell stack">
+      <header class="topbar">
+        <div>
+          <h1 class="brand">${escapeHtml(state.household.name)}</h1>
+          <div class="muted">${escapeHtml(state.membership.display_name)} · ${escapeHtml(state.membership.role)}</div>
+        </div>
+      </header>
+      <section id="view" class="stack" aria-live="polite"></section>
+      <nav class="tabs" aria-label="Main navigation">
+        <button class="tab" data-view="planner" type="button">Planner</button>
+        <button class="tab" data-view="catalog" type="button">Meals</button>
+        <button class="tab" data-view="suggestions" type="button">Suggestions</button>
+        <button class="tab" data-view="household" type="button">Household</button>
+      </nav>
+    </main>`
+  document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', async () => {
+    state.view = button.dataset.view
+    await loadView()
+  }))
+  if (!isAdmin) document.querySelector('[data-view="catalog"]').textContent = 'Meals'
+}
+
+async function loadView() {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === state.view))
+  const view = document.querySelector('#view')
+  view.innerHTML = '<section class="card">Loading...</section>'
+  try {
+    if (state.view === 'planner') await renderPlanner()
+    else if (state.view === 'suggestions') await renderSuggestions()
+    else if (state.view === 'catalog') await renderCatalog()
+    else await renderHousehold()
+  } catch (error) {
+    view.innerHTML = `<section class="card"><h2>Could not load</h2><p>${escapeHtml(errorMessage(error))}</p><button id="retry" class="btn">Retry</button></section>`
+    document.querySelector('#retry')?.addEventListener('click', loadView)
+  }
+}
+
+async function loadMeals() {
+  state.meals = unwrap(await supabase
+    .from('meals')
+    .select('id,household_id,category,name,is_active,recycled_at,created_at')
+    .eq('household_id', state.household.id)
+    .order('name'))
+}
+
+async function renderPlanner() {
+  const days = sevenDays(state.startDate)
+  await loadMeals()
+  state.selections = unwrap(await supabase
+    .from('meal_selections')
+    .select('household_id,service_date,category,meal_id,updated_at,updated_by')
+    .eq('household_id', state.household.id)
+    .gte('service_date', days[0])
+    .lte('service_date', days[6])
+    .order('service_date'))
+
+  document.querySelector('#view').innerHTML = `
+${days.map(date => `
+      <section class="card day" data-day="${date}">
+        <h3>${escapeHtml(formatDay(date))}</h3>
+        ${categories.map(category => renderSlot(date, category)).join('')}
+      </section>`).join('')}`
+
+  document.querySelectorAll('.meal-select').forEach(select => select.addEventListener('focus', populateOptions, { once: true }))
+  document.querySelectorAll('.meal-select').forEach(select => select.addEventListener('change', saveSelection))
+}
+
+function renderSlot(date, category) {
+  const selected = currentSelection(date, category)
+  const selectedName = selected ? mealName(selected.meal_id) : 'Not selected'
+  return `<div class="slot">
+    <label for="slot-${date}-${category}">${titleCase(category)}</label>
+    <select class="meal-select" id="slot-${date}-${category}" data-date="${date}" data-category="${category}">
+      <option value="${selected?.meal_id || ''}">${escapeHtml(selectedName)}</option>
+    </select>
+  </div>`
+}
+
+async function populateOptions(event) {
+  const select = event.currentTarget
+  const date = select.dataset.date
+  const category = select.dataset.category
+  const current = currentSelection(date, category)
+  select.disabled = true
+  try {
+    const available = unwrap(await supabase.rpc('available_meals', {
+      requested_household_id: state.household.id,
+      requested_category: category,
+      requested_date: date
+    }))
+    select.innerHTML = `<option value="">Not selected</option>` + available.map(meal =>
+      `<option value="${meal.id}" ${meal.id === current?.meal_id ? 'selected' : ''}>${escapeHtml(meal.name)}</option>`
+    ).join('')
+    if (!available.length && !current) toast(`No ${category} meals are currently available.`)
+  } catch (error) {
+    toast(errorMessage(error), 'error')
+  } finally {
+    select.disabled = false
+  }
+}
+
+async function saveSelection(event) {
+  const select = event.currentTarget
+  const { date, category } = select.dataset
+  const previous = currentSelection(date, category)?.meal_id || ''
+  select.disabled = true
+  try {
+    if (!select.value) {
+      unwrap(await supabase.rpc('clear_meal_selection', {
+        requested_household_id: state.household.id,
+        requested_service_date: date,
+        requested_category: category
+      }))
+    } else {
+      unwrap(await supabase.rpc('set_meal_selection', {
+        requested_household_id: state.household.id,
+        requested_service_date: date,
+        requested_category: category,
+        requested_meal_id: select.value
+      }))
+    }
+    toast(`${titleCase(category)} saved.`)
+    await renderPlanner()
+  } catch (error) {
+    select.value = previous
+    select.disabled = false
+    toast(errorMessage(error), 'error')
+  }
+}
+
+async function loadSuggestionData() {
+  state.suggestions = unwrap(await supabase.from('meal_suggestions')
+    .select('*').eq('household_id', state.household.id).order('updated_at', { ascending: false }))
+  const ids = state.suggestions.map(x => x.id)
+  if (!ids.length) { state.comments=[]; state.revisions=[]; return }
+  state.comments = unwrap(await supabase.from('meal_suggestion_comments')
+    .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('created_at'))
+  state.revisions = unwrap(await supabase.from('meal_suggestion_revisions')
+    .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('revision'))
+}
+
+async function renderSuggestions() {
+  await loadSuggestionData()
+  const isAdmin = state.membership.role === 'admin'
+  const visible = isAdmin ? state.suggestions : state.suggestions.filter(x => x.suggested_by === state.user.id)
+  const rememberedCategory = sessionStorage.getItem('mealPlannerSuggestionCategory') || 'breakfast'
+
+  document.querySelector('#view').innerHTML = `
+    <section class="card stack">
+      <div><h2>Suggest a meal</h2><p class="muted">Submit a meal directly for admin review.</p></div>
+      <form id="inline-suggestion-form" class="grid2">
+        <label>Meal name<input name="name" maxlength="64" autocomplete="off" required></label>
+        <label>Category<select name="category">${categories.map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+        <button class="btn" type="submit">Submit suggestion</button>
+      </form>
+    </section>
+    <section class="card stack">
+      <div><h2>${isAdmin ? 'Suggestion review' : 'My suggestions'}</h2><p class="muted">${isAdmin ? 'Approve, edit and approve, or return submitted meals.' : 'Track submitted, returned and approved meals.'}</p></div>
+      <div class="list">${visible.length ? visible.map(renderSuggestion).join('') : '<div class="empty">No suggestions yet.</div>'}</div>
+    </section>`
+
+  document.querySelector('#inline-suggestion-form').addEventListener('submit', submitInlineSuggestion)
+  document.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', suggestionAction))
+}
+
+async function submitInlineSuggestion(event) {
+  event.preventDefault()
+  const button = event.submitter
+  const form = new FormData(event.currentTarget)
+  const category = String(form.get('category'))
+  const name = String(form.get('name')).trim()
+  sessionStorage.setItem('mealPlannerSuggestionCategory', category)
+  setBusy(button, true, 'Submitting...')
+
+  try {
+    const suggestionId = unwrap(await supabase.rpc('create_meal_suggestion', {
+      requested_household_id: state.household.id,
+      suggested_name: name,
+      suggested_category: category
+    }))
+      toast('Suggestion submitted.')
+    await renderSuggestions()
+    document.querySelector('#inline-suggestion-form input[name="name"]')?.focus()
+  } catch (error) {
+    setBusy(button, false)
+    toast(errorMessage(error), 'error')
+  }
+}
+
+function renderSuggestion(s) {
+  const comments = state.comments.filter(x => x.suggestion_id === s.id)
+  const revisions = state.revisions.filter(x => x.suggestion_id === s.id)
+  const isAdmin = state.membership.role === 'admin'
+  const own = s.suggested_by === state.user.id
+  const canEdit = own && ['draft','returned'].includes(s.status)
+  return `<article class="list-item stack" data-suggestion="${s.id}">
+    <div class="row space"><strong>${escapeHtml(s.name)}</strong><span class="badge ${s.status}">${escapeHtml(s.status)}</span></div>
+    <div class="muted">${titleCase(s.category)} · revision ${s.revision}</div>
+    ${comments.length ? `<div class="stack">${comments.map(c => `<div class="comment"><strong>${c.author_id === state.user.id ? 'You' : 'Household member'}:</strong> ${escapeHtml(c.body)}</div>`).join('')}</div>` : ''}
+    ${revisions.length > 1 ? `<details><summary>Revision history</summary>${revisions.map(r => `<p class="muted">v${r.revision}: ${escapeHtml(r.name)} · ${titleCase(r.category)}</p>`).join('')}</details>` : ''}
+    <div class="row wrap">
+      ${s.status === 'draft' && own ? '<button class="btn small" data-action="submit">Submit</button>' : ''}
+      ${canEdit ? '<button class="btn secondary small" data-action="edit">Edit</button>' : ''}
+      ${['draft','submitted'].includes(s.status) && own ? '<button class="btn ghost small" data-action="withdraw">Withdraw</button>' : ''}
+      ${isAdmin && s.status === 'submitted' ? '<button class="btn small" data-action="approve">Approve</button><button class="btn secondary small" data-action="review">Edit & approve</button><button class="btn ghost small" data-action="return">Return</button>' : ''}
+    </div>
+  </article>`
+}
+
+async function suggestionAction(event) {
+  const button=event.currentTarget
+  const article=button.closest('[data-suggestion]')
+  const id=article.dataset.suggestion
+  const suggestion=state.suggestions.find(x=>x.id===id)
+  const action=button.dataset.action
+  try {
+    if(action==='withdraw') {
+      if(!confirm('Withdraw this suggestion?')) return
+      unwrap(await supabase.rpc('withdraw_meal_suggestion',{requested_suggestion_id:id}))
+    } else if(action==='approve') {
+      setBusy(button,true,'Approving...')
+      unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:id}))
+    } else if(action==='edit') {
+      showSuggestionEdit(suggestion); return
+    } else if(action==='review') {
+      showAdminApproval(suggestion); return
+    } else if(action==='return') {
+      showReturn(suggestion); return
+    }
+    toast('Suggestion updated.'); await renderSuggestions()
+  } catch(error) { setBusy(button,false); toast(errorMessage(error),'error') }
+}
+
+function showSuggestionEdit(s) {
+  const returned=s.status==='returned'
+  document.querySelector('#view').innerHTML=`<section class="card stack"><h2>${returned?'Revise and resubmit':'Edit draft'}</h2>
+    <form id="edit-suggestion" class="stack">
+      <label>Meal name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
+      <label>Category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
+      ${returned?'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>':''}
+      <div class="row wrap"><button class="btn" type="submit">${returned?'Resubmit':'Save draft'}</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
+    </form></section>`
+  document.querySelector('#cancel').addEventListener('click',renderSuggestions)
+  document.querySelector('#edit-suggestion').addEventListener('submit',async event=>{
+    event.preventDefault(); const form=new FormData(event.currentTarget); const button=event.submitter; setBusy(button,true,'Saving...')
+    try {
+      const args={requested_suggestion_id:s.id,revised_name:String(form.get('name')).trim(),revised_category:form.get('category')}
+      if(returned){args.member_reply=String(form.get('reply')||'').trim()||null; unwrap(await supabase.rpc('resubmit_meal_suggestion',args))}
+      else unwrap(await supabase.rpc('edit_meal_suggestion_draft',args))
+      toast(returned?'Resubmitted.':'Draft updated.'); await renderSuggestions()
+    }catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+  })
+}
+
+function showAdminApproval(s) {
+  document.querySelector('#view').innerHTML=`<section class="card stack"><h2>Edit and approve</h2>
+    <form id="approve-form" class="stack">
+      <label>Approved name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
+      <label>Approved category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
+      <div class="row wrap"><button class="btn" type="submit">Approve</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
+    </form></section>`
+  document.querySelector('#cancel').addEventListener('click',renderSuggestions)
+  document.querySelector('#approve-form').addEventListener('submit',async event=>{
+    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Approving...')
+    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(form.get('name')).trim(),approved_category:form.get('category')}));toast('Meal approved.');await renderSuggestions()}
+    catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+  })
+}
+
+function showReturn(s) {
+  document.querySelector('#view').innerHTML=`<section class="card stack"><h2>Return suggestion</h2>
+    <p><strong>${escapeHtml(s.name)}</strong></p>
+    <form id="return-form" class="stack"><label>Comment<textarea name="comment" maxlength="128" rows="3" required></textarea></label>
+    <div class="row wrap"><button class="btn" type="submit">Return</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div></form></section>`
+  document.querySelector('#cancel').addEventListener('click',renderSuggestions)
+  document.querySelector('#return-form').addEventListener('submit',async event=>{
+    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Returning...')
+    try{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:String(form.get('comment')).trim()}));toast('Suggestion returned.');await renderSuggestions()}
+    catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+  })
+}
+
+async function renderCatalog() {
+  await loadMeals()
+  const isAdmin=state.membership.role==='admin'
+  document.querySelector('#view').innerHTML=`
+    ${isAdmin?`<section class="card stack"><h2>Add approved meal</h2><form id="meal-form" class="grid2">
+      <label>Name<input name="name" maxlength="64" required></label>
+      <label>Category<select id="meal-category" name="category">${categories.map(x=>`<option value="${x}" ${x === (sessionStorage.getItem('mealPlannerMealCategory') || 'breakfast') ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+      <button class="btn" type="submit">Add meal</button></form></section>`:''}
+    ${categories.map(category=>`<section class="card stack"><h2>${titleCase(category)}</h2><div class="list">
+      ${state.meals.filter(x=>x.category===category).map(meal=>`<div class="list-item row space"><div><strong>${escapeHtml(meal.name)}</strong><br><span class="muted">${meal.is_active?'Active':'Recycled'}</span></div>
+      ${isAdmin?`<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn ${meal.is_active?'danger':'secondary'} small" data-recycle="${meal.id}">${meal.is_active?'Delete':'Restore'}</button></div>`:''}</div>`).join('')||'<div class="empty">No meals saved.</div>'}
+    </div></section>`).join('')}`
+  document.querySelector('#meal-form')?.addEventListener('submit',addMeal)
+  document.querySelectorAll('[data-recycle]').forEach(b=>b.addEventListener('click',toggleRecycle))
+  document.querySelectorAll('[data-rename]').forEach(b=>b.addEventListener('click',renameMeal))
+}
+
+async function addMeal(event){
+  event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Adding...')
+  try{const category=String(form.get('category'));sessionStorage.setItem('mealPlannerMealCategory',category);unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}));toast('Meal added.');await renderCatalog()}
+  catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+}
+
+async function toggleRecycle(event){
+  const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.recycle)
+  try{unwrap(await supabase.rpc(meal.is_active?'recycle_meal':'restore_meal',{requested_meal_id:meal.id}));toast(meal.is_active?'Moved to recycle bin.':'Meal restored.');await renderCatalog()}
+  catch(error){toast(errorMessage(error),'error')}
+}
+
+async function renameMeal(event){
+  const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.rename)
+  const name=prompt('Meal name',meal.name)
+  if(name===null)return
+  try{unwrap(await supabase.from('meals').update({name:name.trim()}).eq('id',meal.id).eq('household_id',state.household.id));toast('Meal renamed.');await renderCatalog()}
+  catch(error){toast(errorMessage(error),'error')}
+}
+
+async function renderHousehold(){
+  const isAdmin = state.membership.role === 'admin'
+  document.querySelector('#view').innerHTML=`
+    <section class="card stack"><h2>Household</h2>
+      <div><strong>${escapeHtml(state.household.name)}</strong><div class="muted">${state.members.length} of ${state.household.max_members} members</div></div>
+      <div class="list">${state.members.map(m=>`<div class="list-item row space"><span>${escapeHtml(m.display_name)}</span><span class="badge">${escapeHtml(m.role)}</span></div>`).join('')}</div>
+      <div class="notice">Account creation and membership changes are intentionally managed through Supabase administration for this private first release.</div>
+      <button id="household-sign-out" class="btn ghost" type="button">Sign out</button>
+    </section>
+    ${isAdmin ? `<section class="card stack">
+      <div><h2>Clean up</h2><p class="muted">Permanent admin-only housekeeping. Each action asks for confirmation.</p></div>
+      <div class="cleanup-action">
+        <div><strong>Recycle bin</strong><p class="muted">Permanently remove every recycled meal and its linked historical selections and approval records.</p></div>
+        <button id="clear-recycle" class="btn ghost" type="button">Clear Recycle Bin</button>
+      </div>
+      <hr>
+      <div class="cleanup-action">
+        <div><strong>Suggestion log</strong><p class="muted">Permanently remove approved and withdrawn suggestions. Submitted and returned suggestions remain active.</p></div>
+        <button id="clear-suggestions" class="btn ghost" type="button">Clear Suggestion Log</button>
+      </div>
+      <hr>
+      <div class="cleanup-action">
+        <div><strong>Future plans</strong><p class="muted">Permanently remove all breakfast, lunch and dinner selections after today. Today's plan is kept.</p></div>
+        <button id="clear-plans" class="btn ghost" type="button">Clear Plans</button>
+      </div>
+    </section>` : ''}
+    <dialog id="cleanup-dialog" class="confirm-dialog">
+      <form method="dialog" class="stack">
+        <h2 id="cleanup-title">Confirm permanent cleanup</h2>
+        <p id="cleanup-message"></p>
+        <div class="row confirm-actions">
+          <button class="btn ghost" value="no">No</button>
+          <button id="cleanup-yes" class="btn danger" value="yes">Yes, permanently delete</button>
+        </div>
+      </form>
+    </dialog>`
+
+  document.querySelector('#household-sign-out').addEventListener('click', () => supabase.auth.signOut())
+
+  if (isAdmin) {
+    document.querySelector('#clear-recycle').addEventListener('click', () => confirmCleanup('recycle'))
+    document.querySelector('#clear-suggestions').addEventListener('click', () => confirmCleanup('suggestions'))
+    document.querySelector('#clear-plans').addEventListener('click', () => confirmCleanup('plans'))
+  }
+}
+
+function confirmCleanup(kind) {
+  const dialog = document.querySelector('#cleanup-dialog')
+  const title = document.querySelector('#cleanup-title')
+  const message = document.querySelector('#cleanup-message')
+  const yes = document.querySelector('#cleanup-yes')
+
+  if (kind === 'recycle') {
+    title.textContent = 'Clear Recycle Bin?'
+    message.textContent = 'This permanently deletes every recycled meal. Historical planner selections using those meals and linked approved-suggestion records will also be deleted. This cannot be undone.'
+  } else if (kind === 'suggestions') {
+    title.textContent = 'Clear Suggestion Log?'
+    message.textContent = 'This permanently deletes all approved and withdrawn suggestions, including their comments and revision history. Submitted and returned suggestions are kept because they are still actionable. This cannot be undone.'
+  } else {
+    title.textContent = 'Clear Future Plans?'
+    message.textContent = "This permanently deletes every breakfast, lunch and dinner selection after today's date. Today's plan and all past plans are kept. This cannot be undone."
+  }
+
+  const onClose = async () => {
+    dialog.removeEventListener('close', onClose)
+    if (dialog.returnValue !== 'yes') return
+    setBusy(yes, true, 'Deleting...')
+    try {
+      if (kind === 'recycle') {
+        const result = unwrap(await supabase.rpc('clear_recycle_bin', {
+          requested_household_id: state.household.id
+        }))
+        toast(`Deleted ${result.meals || 0} recycled meal(s).`)
+      } else if (kind === 'suggestions') {
+        const count = unwrap(await supabase.rpc('clear_suggestion_log', {
+          requested_household_id: state.household.id
+        }))
+        toast(`Deleted ${count || 0} suggestion log item(s).`)
+      } else {
+        const count = unwrap(await supabase.rpc('clear_future_plans', {
+          requested_household_id: state.household.id
+        }))
+        toast(`Deleted ${count || 0} future plan selection(s).`)
+      }
+      await renderHousehold()
+    } catch (error) {
+      setBusy(yes, false)
+      toast(errorMessage(error), 'error')
+    }
+  }
+
+  dialog.addEventListener('close', onClose)
+  dialog.showModal()
+}
+
+function renderFatal(error){
+  app.innerHTML=`<main class="auth"><section class="card stack"><h1>Setup required</h1><p>${escapeHtml(errorMessage(error))}</p><button id="sign-out" class="btn ghost">Sign out</button></section></main>`
+  document.querySelector('#sign-out').addEventListener('click',()=>supabase.auth.signOut())
+}
+
+init().catch(error=>renderFatal(error))
+

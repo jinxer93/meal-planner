@@ -1,0 +1,1021 @@
+-- Private Household Meal Planner
+-- Consolidated baseline migration
+
+begin;
+
+create extension if not exists pgcrypto;
+
+-- ============================================================
+-- ENUMS
+-- ============================================================
+
+create type public.household_role as enum ('admin', 'member');
+create type public.meal_category as enum ('breakfast', 'lunch', 'dinner');
+create type public.meal_suggestion_status as enum (
+  'submitted',
+  'returned',
+  'approved',
+  'withdrawn'
+);
+create type public.meal_suggestion_change_kind as enum (
+  'member_submit',
+  'member_resubmit',
+  'admin_edit_approve'
+);
+
+-- ============================================================
+-- TABLES
+-- ============================================================
+
+create table public.households (
+  id uuid primary key default gen_random_uuid(),
+  name text not null
+    constraint households_name_check
+    check (length(trim(name)) between 1 and 64),
+  max_members smallint not null default 2
+    constraint households_max_members_check
+    check (max_members between 1 and 50),
+  created_at timestamptz not null default now()
+);
+
+create table public.household_members (
+  household_id uuid not null
+    references public.households(id) on delete cascade,
+  user_id uuid not null
+    references auth.users(id) on delete cascade,
+  role public.household_role not null default 'member',
+  display_name text not null
+    constraint household_members_display_name_check
+    check (length(trim(display_name)) between 1 and 64),
+  joined_at timestamptz not null default now(),
+  primary key (household_id, user_id)
+);
+
+create index household_members_user_idx
+  on public.household_members(user_id);
+
+create table public.meals (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null
+    references public.households(id) on delete cascade,
+  category public.meal_category not null,
+  name text not null
+    constraint meals_name_check
+    check (length(trim(name)) between 1 and 64),
+  is_active boolean not null default true,
+  recycled_at timestamptz,
+  recycled_by uuid references auth.users(id),
+  created_by uuid not null references auth.users(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+
+  constraint meals_household_category_id_unique
+    unique (household_id, category, id),
+
+  constraint meals_recycle_state_check
+    check (
+      (is_active and recycled_at is null and recycled_by is null)
+      or
+      (not is_active and recycled_at is not null and recycled_by is not null)
+    )
+);
+
+create unique index meals_household_category_name_ci_unique
+  on public.meals (household_id, category, lower(trim(name)));
+
+create index meals_household_category_active_idx
+  on public.meals(household_id, category, is_active);
+
+create table public.meal_selections (
+  household_id uuid not null
+    references public.households(id) on delete cascade,
+  service_date date not null,
+  category public.meal_category not null,
+  meal_id uuid not null,
+  updated_by uuid not null references auth.users(id),
+  updated_at timestamptz not null default now(),
+
+  primary key (household_id, service_date, category),
+
+  constraint meal_selections_matching_meal_fk
+    foreign key (household_id, category, meal_id)
+    references public.meals(household_id, category, id)
+    on delete restrict
+);
+
+create index meal_selections_history_idx
+  on public.meal_selections(household_id, category, service_date);
+
+create index meal_selections_meal_idx
+  on public.meal_selections(meal_id);
+
+create table public.meal_suggestions (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null
+    references public.households(id) on delete cascade,
+  suggested_by uuid not null
+    references auth.users(id) on delete cascade,
+  category public.meal_category not null,
+  name text not null
+    constraint meal_suggestions_name_check
+    check (length(trim(name)) between 1 and 64),
+  status public.meal_suggestion_status not null default 'submitted',
+  revision integer not null default 1
+    constraint meal_suggestions_revision_check
+    check (revision > 0),
+  submitted_at timestamptz not null default now(),
+  reviewed_by uuid references auth.users(id),
+  reviewed_at timestamptz,
+  approved_meal_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+
+  constraint meal_suggestions_household_id_unique
+    unique (household_id, id),
+
+  constraint meal_suggestions_approved_meal_fk
+    foreign key (household_id, category, approved_meal_id)
+    references public.meals(household_id, category, id)
+    on delete restrict,
+
+  constraint meal_suggestions_review_state_check
+    check (
+      (
+        status in ('returned', 'approved')
+        and reviewed_by is not null
+        and reviewed_at is not null
+      )
+      or status in ('submitted', 'withdrawn')
+    ),
+
+  constraint meal_suggestions_approval_state_check
+    check (
+      (status = 'approved' and approved_meal_id is not null)
+      or
+      (status <> 'approved' and approved_meal_id is null)
+    )
+);
+
+create index meal_suggestions_household_status_idx
+  on public.meal_suggestions(household_id, status);
+
+create index meal_suggestions_submitter_idx
+  on public.meal_suggestions(suggested_by);
+
+create table public.meal_suggestion_revisions (
+  id bigint generated always as identity primary key,
+  household_id uuid not null,
+  suggestion_id uuid not null,
+  revision integer not null check (revision > 0),
+  category public.meal_category not null,
+  name text not null
+    constraint meal_suggestion_revisions_name_check
+    check (length(trim(name)) between 1 and 64),
+  changed_by uuid not null references auth.users(id),
+  change_kind public.meal_suggestion_change_kind not null,
+  created_at timestamptz not null default now(),
+
+  constraint meal_suggestion_revisions_suggestion_fk
+    foreign key (household_id, suggestion_id)
+    references public.meal_suggestions(household_id, id)
+    on delete cascade,
+
+  constraint meal_suggestion_revision_unique
+    unique (suggestion_id, revision)
+);
+
+create index meal_suggestion_revisions_thread_idx
+  on public.meal_suggestion_revisions(household_id, suggestion_id, revision);
+
+create table public.meal_suggestion_comments (
+  id bigint generated always as identity primary key,
+  household_id uuid not null,
+  suggestion_id uuid not null,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  body text not null
+    constraint meal_suggestion_comments_body_check
+    check (length(trim(body)) between 1 and 128),
+  created_at timestamptz not null default now(),
+
+  constraint meal_suggestion_comments_suggestion_fk
+    foreign key (household_id, suggestion_id)
+    references public.meal_suggestions(household_id, id)
+    on delete cascade
+);
+
+create index meal_suggestion_comments_thread_idx
+  on public.meal_suggestion_comments(household_id, suggestion_id, created_at);
+
+-- ============================================================
+-- ACCESS HELPERS
+-- ============================================================
+
+create or replace function public.is_household_member(
+  requested_household_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.household_members hm
+    where hm.household_id = requested_household_id
+      and hm.user_id = (select auth.uid())
+  );
+$$;
+
+create or replace function public.is_household_admin(
+  requested_household_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.household_members hm
+    where hm.household_id = requested_household_id
+      and hm.user_id = (select auth.uid())
+      and hm.role = 'admin'
+  );
+$$;
+
+revoke all on function public.is_household_member(uuid) from public;
+revoke all on function public.is_household_admin(uuid) from public;
+grant execute on function public.is_household_member(uuid) to authenticated;
+grant execute on function public.is_household_admin(uuid) to authenticated;
+
+-- ============================================================
+-- TRIGGERS
+-- ============================================================
+
+create or replace function public.enforce_household_capacity()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  allowed_members integer;
+  current_members integer;
+begin
+  select h.max_members
+    into allowed_members
+  from public.households h
+  where h.id = new.household_id
+  for update;
+
+  if allowed_members is null then
+    raise exception 'Household does not exist';
+  end if;
+
+  select count(*)
+    into current_members
+  from public.household_members hm
+  where hm.household_id = new.household_id;
+
+  if current_members >= allowed_members then
+    raise exception 'Household member limit reached';
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger check_household_capacity
+before insert on public.household_members
+for each row execute function public.enforce_household_capacity();
+
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+create trigger meals_set_updated_at
+before update on public.meals
+for each row execute function public.set_updated_at();
+
+create trigger meal_suggestions_set_updated_at
+before update on public.meal_suggestions
+for each row execute function public.set_updated_at();
+
+revoke all on function public.enforce_household_capacity() from public;
+revoke all on function public.set_updated_at() from public;
+
+-- ============================================================
+-- PLANNER RPCS
+-- ============================================================
+
+-- Advisory availability filter: the same category's meals selected during
+-- the preceding six days are omitted. This rule is not enforced on writes.
+create or replace function public.available_meals(
+  requested_household_id uuid,
+  requested_category public.meal_category,
+  requested_date date
+)
+returns table (
+  id uuid,
+  name text,
+  category public.meal_category,
+  currently_selected boolean
+)
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $$
+begin
+  if requested_date is null then
+    raise exception 'Requested date is required';
+  end if;
+
+  if not public.is_household_member(requested_household_id) then
+    raise exception 'Household membership required';
+  end if;
+
+  return query
+  select
+    m.id,
+    m.name,
+    m.category,
+    exists (
+      select 1
+      from public.meal_selections current_selection
+      where current_selection.household_id = requested_household_id
+        and current_selection.service_date = requested_date
+        and current_selection.category = requested_category
+        and current_selection.meal_id = m.id
+    )
+  from public.meals m
+  where m.household_id = requested_household_id
+    and m.category = requested_category
+    and m.is_active = true
+    and (
+      not exists (
+        select 1
+        from public.meal_selections previous_selection
+        where previous_selection.household_id = requested_household_id
+          and previous_selection.category = requested_category
+          and previous_selection.meal_id = m.id
+          and previous_selection.service_date
+              between requested_date - 6 and requested_date - 1
+      )
+      or exists (
+        select 1
+        from public.meal_selections current_selection
+        where current_selection.household_id = requested_household_id
+          and current_selection.service_date = requested_date
+          and current_selection.category = requested_category
+          and current_selection.meal_id = m.id
+      )
+    )
+  order by lower(m.name), m.name;
+end;
+$$;
+
+create or replace function public.set_meal_selection(
+  requested_household_id uuid,
+  requested_service_date date,
+  requested_category public.meal_category,
+  requested_meal_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_household_member(requested_household_id) then
+    raise exception 'Household membership required';
+  end if;
+
+  if not exists (
+    select 1
+    from public.meals m
+    where m.id = requested_meal_id
+      and m.household_id = requested_household_id
+      and m.category = requested_category
+      and m.is_active = true
+  ) then
+    raise exception 'Meal is unavailable or belongs to another household/category';
+  end if;
+
+  insert into public.meal_selections (
+    household_id, service_date, category, meal_id, updated_by, updated_at
+  )
+  values (
+    requested_household_id, requested_service_date, requested_category,
+    requested_meal_id, (select auth.uid()), now()
+  )
+  on conflict (household_id, service_date, category)
+  do update set
+    meal_id = excluded.meal_id,
+    updated_by = (select auth.uid()),
+    updated_at = now();
+end;
+$$;
+
+create or replace function public.clear_meal_selection(
+  requested_household_id uuid,
+  requested_service_date date,
+  requested_category public.meal_category
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_household_member(requested_household_id) then
+    raise exception 'Household membership required';
+  end if;
+
+  delete from public.meal_selections ms
+  where ms.household_id = requested_household_id
+    and ms.service_date = requested_service_date
+    and ms.category = requested_category;
+end;
+$$;
+
+-- ============================================================
+-- SUGGESTION RPCS - DIRECT SUBMISSION
+-- ============================================================
+
+create or replace function public.create_meal_suggestion(
+  requested_household_id uuid,
+  suggested_name text,
+  suggested_category public.meal_category
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  clean_name text;
+  new_suggestion_id uuid;
+begin
+  if not public.is_household_member(requested_household_id) then
+    raise exception 'Household membership required';
+  end if;
+
+  clean_name := trim(suggested_name);
+  if clean_name = '' or length(clean_name) > 64 then
+    raise exception 'Meal name must be 1-64 characters';
+  end if;
+
+  insert into public.meal_suggestions (
+    household_id, suggested_by, category, name,
+    status, revision, submitted_at
+  )
+  values (
+    requested_household_id, (select auth.uid()), suggested_category,
+    clean_name, 'submitted', 1, now()
+  )
+  returning id into new_suggestion_id;
+
+  insert into public.meal_suggestion_revisions (
+    household_id, suggestion_id, revision, category, name,
+    changed_by, change_kind
+  )
+  values (
+    requested_household_id, new_suggestion_id, 1, suggested_category,
+    clean_name, (select auth.uid()), 'member_submit'
+  );
+
+  return new_suggestion_id;
+end;
+$$;
+
+create or replace function public.return_meal_suggestion(
+  requested_suggestion_id uuid,
+  review_comment text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  suggestion_record public.meal_suggestions%rowtype;
+  clean_comment text;
+begin
+  clean_comment := trim(review_comment);
+  if clean_comment = '' or length(clean_comment) > 128 then
+    raise exception 'Return comment must be 1-128 characters';
+  end if;
+
+  select * into suggestion_record
+  from public.meal_suggestions
+  where id = requested_suggestion_id
+  for update;
+
+  if suggestion_record.id is null then
+    raise exception 'Suggestion not found';
+  end if;
+  if not public.is_household_admin(suggestion_record.household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if suggestion_record.status <> 'submitted' then
+    raise exception 'Only submitted suggestions can be returned';
+  end if;
+
+  update public.meal_suggestions
+  set status = 'returned',
+      reviewed_by = (select auth.uid()),
+      reviewed_at = now()
+  where id = suggestion_record.id;
+
+  insert into public.meal_suggestion_comments (
+    household_id, suggestion_id, author_id, body
+  )
+  values (
+    suggestion_record.household_id, suggestion_record.id,
+    (select auth.uid()), clean_comment
+  );
+end;
+$$;
+
+create or replace function public.resubmit_meal_suggestion(
+  requested_suggestion_id uuid,
+  revised_name text,
+  revised_category public.meal_category,
+  member_reply text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  suggestion_record public.meal_suggestions%rowtype;
+  clean_name text;
+  clean_reply text;
+  next_revision integer;
+begin
+  clean_name := trim(revised_name);
+  clean_reply := nullif(trim(member_reply), '');
+
+  if clean_name = '' or length(clean_name) > 64 then
+    raise exception 'Meal name must be 1-64 characters';
+  end if;
+  if clean_reply is not null and length(clean_reply) > 128 then
+    raise exception 'Reply must not exceed 128 characters';
+  end if;
+
+  select * into suggestion_record
+  from public.meal_suggestions
+  where id = requested_suggestion_id
+  for update;
+
+  if suggestion_record.id is null then
+    raise exception 'Suggestion not found';
+  end if;
+  if not public.is_household_member(suggestion_record.household_id) then
+    raise exception 'Current household membership required';
+  end if;
+  if suggestion_record.suggested_by <> (select auth.uid()) then
+    raise exception 'Only the submitting member can resubmit';
+  end if;
+  if suggestion_record.status <> 'returned' then
+    raise exception 'Only returned suggestions can be resubmitted';
+  end if;
+
+  next_revision := suggestion_record.revision + 1;
+
+  insert into public.meal_suggestion_revisions (
+    household_id, suggestion_id, revision, category, name,
+    changed_by, change_kind
+  )
+  values (
+    suggestion_record.household_id, suggestion_record.id, next_revision,
+    revised_category, clean_name, (select auth.uid()), 'member_resubmit'
+  );
+
+  if clean_reply is not null then
+    insert into public.meal_suggestion_comments (
+      household_id, suggestion_id, author_id, body
+    )
+    values (
+      suggestion_record.household_id, suggestion_record.id,
+      (select auth.uid()), clean_reply
+    );
+  end if;
+
+  update public.meal_suggestions
+  set name = clean_name,
+      category = revised_category,
+      status = 'submitted',
+      revision = next_revision,
+      submitted_at = now(),
+      reviewed_by = null,
+      reviewed_at = null
+  where id = suggestion_record.id;
+end;
+$$;
+
+create or replace function public.approve_meal_suggestion(
+  requested_suggestion_id uuid,
+  approved_name text default null,
+  approved_category public.meal_category default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  suggestion_record public.meal_suggestions%rowtype;
+  final_name text;
+  final_category public.meal_category;
+  new_meal_id uuid;
+  final_revision integer;
+  admin_changed boolean;
+begin
+  select * into suggestion_record
+  from public.meal_suggestions
+  where id = requested_suggestion_id
+  for update;
+
+  if suggestion_record.id is null then
+    raise exception 'Suggestion not found';
+  end if;
+  if not public.is_household_admin(suggestion_record.household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if suggestion_record.status <> 'submitted' then
+    raise exception 'Only submitted suggestions can be approved';
+  end if;
+
+  final_name := trim(coalesce(approved_name, suggestion_record.name));
+  final_category := coalesce(approved_category, suggestion_record.category);
+
+  if final_name = '' or length(final_name) > 64 then
+    raise exception 'Meal name must be 1-64 characters';
+  end if;
+
+  admin_changed :=
+    final_name is distinct from suggestion_record.name
+    or final_category is distinct from suggestion_record.category;
+
+  final_revision := suggestion_record.revision;
+  if admin_changed then
+    final_revision := final_revision + 1;
+    insert into public.meal_suggestion_revisions (
+      household_id, suggestion_id, revision, category, name,
+      changed_by, change_kind
+    )
+    values (
+      suggestion_record.household_id, suggestion_record.id, final_revision,
+      final_category, final_name, (select auth.uid()), 'admin_edit_approve'
+    );
+  end if;
+
+  insert into public.meals (
+    household_id, category, name, is_active, created_by
+  )
+  values (
+    suggestion_record.household_id, final_category, final_name,
+    true, (select auth.uid())
+  )
+  returning id into new_meal_id;
+
+  update public.meal_suggestions
+  set name = final_name,
+      category = final_category,
+      status = 'approved',
+      revision = final_revision,
+      approved_meal_id = new_meal_id,
+      reviewed_by = (select auth.uid()),
+      reviewed_at = now()
+  where id = suggestion_record.id;
+
+  return new_meal_id;
+end;
+$$;
+
+create or replace function public.withdraw_meal_suggestion(
+  requested_suggestion_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  suggestion_record public.meal_suggestions%rowtype;
+begin
+  select * into suggestion_record
+  from public.meal_suggestions
+  where id = requested_suggestion_id
+  for update;
+
+  if suggestion_record.id is null then
+    raise exception 'Suggestion not found';
+  end if;
+  if not public.is_household_member(suggestion_record.household_id) then
+    raise exception 'Current household membership required';
+  end if;
+  if suggestion_record.suggested_by <> (select auth.uid()) then
+    raise exception 'Only the submitting member can withdraw';
+  end if;
+  if suggestion_record.status <> 'submitted' then
+    raise exception 'Only submitted suggestions can be withdrawn';
+  end if;
+
+  update public.meal_suggestions
+  set status = 'withdrawn'
+  where id = suggestion_record.id;
+end;
+$$;
+
+-- ============================================================
+-- CATALOG AND CLEANUP RPCS
+-- ============================================================
+
+create or replace function public.recycle_meal(requested_meal_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  meal_record public.meals%rowtype;
+begin
+  select * into meal_record
+  from public.meals
+  where id = requested_meal_id
+  for update;
+
+  if meal_record.id is null then
+    raise exception 'Meal not found';
+  end if;
+  if not public.is_household_admin(meal_record.household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if not meal_record.is_active then
+    return;
+  end if;
+
+  update public.meals
+  set is_active = false,
+      recycled_at = now(),
+      recycled_by = (select auth.uid())
+  where id = meal_record.id;
+end;
+$$;
+
+create or replace function public.restore_meal(requested_meal_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  meal_record public.meals%rowtype;
+begin
+  select * into meal_record
+  from public.meals
+  where id = requested_meal_id
+  for update;
+
+  if meal_record.id is null then
+    raise exception 'Meal not found';
+  end if;
+  if not public.is_household_admin(meal_record.household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if meal_record.is_active then
+    return;
+  end if;
+
+  update public.meals
+  set is_active = true,
+      recycled_at = null,
+      recycled_by = null
+  where id = meal_record.id;
+end;
+$$;
+
+create or replace function public.clear_recycle_bin(
+  requested_household_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  deleted_selections integer := 0;
+  deleted_suggestions integer := 0;
+  deleted_meals integer := 0;
+begin
+  if not public.is_household_admin(requested_household_id) then
+    raise exception 'Household admin access required';
+  end if;
+
+  delete from public.meal_selections ms
+  using public.meals m
+  where m.household_id = requested_household_id
+    and not m.is_active
+    and ms.household_id = m.household_id
+    and ms.meal_id = m.id;
+  get diagnostics deleted_selections = row_count;
+
+  delete from public.meal_suggestions s
+  using public.meals m
+  where m.household_id = requested_household_id
+    and not m.is_active
+    and s.household_id = m.household_id
+    and s.approved_meal_id = m.id;
+  get diagnostics deleted_suggestions = row_count;
+
+  delete from public.meals m
+  where m.household_id = requested_household_id
+    and not m.is_active;
+  get diagnostics deleted_meals = row_count;
+
+  return jsonb_build_object(
+    'meals', deleted_meals,
+    'selections', deleted_selections,
+    'suggestions', deleted_suggestions
+  );
+end;
+$$;
+
+create or replace function public.clear_suggestion_log(
+  requested_household_id uuid
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  deleted_count integer := 0;
+begin
+  if not public.is_household_admin(requested_household_id) then
+    raise exception 'Household admin access required';
+  end if;
+
+  delete from public.meal_suggestions s
+  where s.household_id = requested_household_id
+    and s.status in ('approved', 'withdrawn');
+  get diagnostics deleted_count = row_count;
+  return deleted_count;
+end;
+$$;
+
+create or replace function public.clear_future_plans(
+  requested_household_id uuid
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  deleted_count integer := 0;
+begin
+  if not public.is_household_admin(requested_household_id) then
+    raise exception 'Household admin access required';
+  end if;
+
+  delete from public.meal_selections ms
+  where ms.household_id = requested_household_id
+    and ms.service_date > current_date;
+  get diagnostics deleted_count = row_count;
+  return deleted_count;
+end;
+$$;
+
+-- ============================================================
+-- FUNCTION PERMISSIONS
+-- ============================================================
+
+revoke all on function public.available_meals(uuid, public.meal_category, date) from public;
+revoke all on function public.set_meal_selection(uuid, date, public.meal_category, uuid) from public;
+revoke all on function public.clear_meal_selection(uuid, date, public.meal_category) from public;
+revoke all on function public.create_meal_suggestion(uuid, text, public.meal_category) from public;
+revoke all on function public.return_meal_suggestion(uuid, text) from public;
+revoke all on function public.resubmit_meal_suggestion(uuid, text, public.meal_category, text) from public;
+revoke all on function public.approve_meal_suggestion(uuid, text, public.meal_category) from public;
+revoke all on function public.withdraw_meal_suggestion(uuid) from public;
+revoke all on function public.recycle_meal(uuid) from public;
+revoke all on function public.restore_meal(uuid) from public;
+revoke all on function public.clear_recycle_bin(uuid) from public;
+revoke all on function public.clear_suggestion_log(uuid) from public;
+revoke all on function public.clear_future_plans(uuid) from public;
+
+grant execute on function public.available_meals(uuid, public.meal_category, date) to authenticated;
+grant execute on function public.set_meal_selection(uuid, date, public.meal_category, uuid) to authenticated;
+grant execute on function public.clear_meal_selection(uuid, date, public.meal_category) to authenticated;
+grant execute on function public.create_meal_suggestion(uuid, text, public.meal_category) to authenticated;
+grant execute on function public.return_meal_suggestion(uuid, text) to authenticated;
+grant execute on function public.resubmit_meal_suggestion(uuid, text, public.meal_category, text) to authenticated;
+grant execute on function public.approve_meal_suggestion(uuid, text, public.meal_category) to authenticated;
+grant execute on function public.withdraw_meal_suggestion(uuid) to authenticated;
+grant execute on function public.recycle_meal(uuid) to authenticated;
+grant execute on function public.restore_meal(uuid) to authenticated;
+grant execute on function public.clear_recycle_bin(uuid) to authenticated;
+grant execute on function public.clear_suggestion_log(uuid) to authenticated;
+grant execute on function public.clear_future_plans(uuid) to authenticated;
+
+-- ============================================================
+-- RLS, TABLE GRANTS, AND POLICIES
+-- ============================================================
+
+alter table public.households enable row level security;
+alter table public.household_members enable row level security;
+alter table public.meals enable row level security;
+alter table public.meal_selections enable row level security;
+alter table public.meal_suggestions enable row level security;
+alter table public.meal_suggestion_revisions enable row level security;
+alter table public.meal_suggestion_comments enable row level security;
+
+revoke all on public.households from anon, authenticated;
+revoke all on public.household_members from anon, authenticated;
+revoke all on public.meals from anon, authenticated;
+revoke all on public.meal_selections from anon, authenticated;
+revoke all on public.meal_suggestions from anon, authenticated;
+revoke all on public.meal_suggestion_revisions from anon, authenticated;
+revoke all on public.meal_suggestion_comments from anon, authenticated;
+
+revoke all on sequence public.meal_suggestion_revisions_id_seq from anon, authenticated;
+revoke all on sequence public.meal_suggestion_comments_id_seq from anon, authenticated;
+
+grant select on public.households to authenticated;
+grant select on public.household_members to authenticated;
+grant select on public.meals to authenticated;
+grant insert (household_id, category, name, created_by)
+  on public.meals to authenticated;
+grant update (name)
+  on public.meals to authenticated;
+grant select on public.meal_selections to authenticated;
+grant select on public.meal_suggestions to authenticated;
+grant select on public.meal_suggestion_revisions to authenticated;
+grant select on public.meal_suggestion_comments to authenticated;
+
+create policy "members read their households"
+on public.households for select to authenticated
+using (public.is_household_member(id));
+
+create policy "members read household membership"
+on public.household_members for select to authenticated
+using (public.is_household_member(household_id));
+
+create policy "members read household meals"
+on public.meals for select to authenticated
+using (public.is_household_member(household_id));
+
+create policy "admins create household meals"
+on public.meals for insert to authenticated
+with check (
+  public.is_household_admin(household_id)
+  and created_by = (select auth.uid())
+  and is_active = true
+  and recycled_at is null
+  and recycled_by is null
+);
+
+create policy "admins rename household meals"
+on public.meals for update to authenticated
+using (public.is_household_admin(household_id))
+with check (public.is_household_admin(household_id));
+
+create policy "members read household selections"
+on public.meal_selections for select to authenticated
+using (public.is_household_member(household_id));
+
+create policy "members read household suggestions"
+on public.meal_suggestions for select to authenticated
+using (public.is_household_member(household_id));
+
+create policy "members read suggestion revisions"
+on public.meal_suggestion_revisions for select to authenticated
+using (public.is_household_member(household_id));
+
+create policy "members read suggestion comments"
+on public.meal_suggestion_comments for select to authenticated
+using (public.is_household_member(household_id));
+
+-- Future public-schema objects created by postgres are opt-in, not exposed.
+alter default privileges for role postgres in schema public
+  revoke all on tables from anon, authenticated;
+alter default privileges for role postgres in schema public
+  revoke all on sequences from anon, authenticated;
+alter default privileges for role postgres in schema public
+  revoke execute on functions from public, anon, authenticated;
+
+commit;
