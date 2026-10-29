@@ -33,15 +33,34 @@ function mealName(id) {
   return state.meals.find(x => x.id === id)?.name || 'Unknown meal'
 }
 
-async function init() {
-  const { data: { session } } = await supabase.auth.getSession()
-  await acceptSession(session)
-  supabase.auth.onAuthStateChange((_event, nextSession) => {
-    queueMicrotask(() => acceptSession(nextSession))
-  })
+function init() {
+  supabase.auth.onAuthStateChange(
+    (event, session) => {
+      if (
+        event === 'INITIAL_SESSION' ||
+        event === 'SIGNED_IN' ||
+        event === 'SIGNED_OUT'
+      ) {
+        queueMicrotask(() =>
+          acceptSession(session)
+        )
+      }
+    }
+  )
 }
 
 async function acceptSession(session) {
+  const nextUserId = session?.user?.id || null
+
+  if (
+    nextUserId &&
+    nextUserId === state.loadedUserId &&
+    state.household
+  ) {
+    return
+  }
+
+  state.loadedUserId = nextUserId
   state.session = session
   state.user = session?.user || null
   if (!session) {
@@ -536,5 +555,9 @@ function renderFatal(error){
   document.querySelector('#sign-out').addEventListener('click',()=>supabase.auth.signOut())
 }
 
-init().catch(error=>renderFatal(error))
+try {
+  init()
+} catch (error) {
+  renderFatal(error)
+}
 

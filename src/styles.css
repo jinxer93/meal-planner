@@ -48,8 +48,7 @@ textarea { resize:vertical; }
 .toast { position:fixed; left:50%; bottom:18px; transform:translate(-50%,20px); opacity:0; pointer-events:none; max-width:calc(100% - 28px); background:#17231c; color:#fff; padding:11px 14px; border-radius:10px; transition:.2s; z-index:20; }
 .toast.show { opacity:1; transform:translate(-50%,0); }
 .toast[data-kind="error"] { background:var(--danger); }
-.meal-select {min-height: 56px; padding: 10px 14px; font-size: 18px; line-height: 1.3;}
-.meal-category {min-height: 56px; padding: 10px 14px; font-size: 18px; line-height: 1.3;}
+select {min-height: 56px; padding: 10px 14px; font-size: 18px; line-height: 1.3;}
 hr { border:0; border-top:1px solid var(--line); margin:6px 0; }
 h2,h3,p { overflow-wrap:anywhere; }
 @media (max-width:520px) { .grid2 { grid-template-columns:1fr; } .slot { grid-template-columns:1fr; } .shell { padding-inline:10px; } }
