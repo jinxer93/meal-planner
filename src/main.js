@@ -1,4 +1,4 @@
-﻿import './styles.css'
+import './styles.css'
 import { supabase, unwrap } from './supabase.js'
 import { localISO, sevenDays, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
@@ -15,6 +15,8 @@ const state = {
   startDate: localISO(),
   view: 'planner',
   meals: [],
+  mealsLoaded: false,
+  plannerCache: new Map(),
   selections: [],
   suggestions: [],
   comments: [],
@@ -31,6 +33,14 @@ function currentSelection(date, category) {
 
 function mealName(id) {
   return state.meals.find(x => x.id === id)?.name || 'Unknown meal'
+}
+
+function plannerCacheKey(startDate) {
+  return `${state.household.id}:${startDate}`
+}
+
+function clearPlannerCache() {
+  state.plannerCache.clear()
 }
 
 function init() {
@@ -160,9 +170,14 @@ function renderShell() {
 }
 
 async function loadView() {
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === state.view))
+  document.querySelectorAll('.tab').forEach(button => {
+    button.classList.toggle('active', button.dataset.view === state.view)
+  })
+
   const view = document.querySelector('#view')
-  view.innerHTML = '<section class="card">Loading...</section>'
+  view.classList.add('view-loading')
+  view.setAttribute('aria-busy', 'true')
+
   try {
     if (state.view === 'planner') await renderPlanner()
     else if (state.view === 'suggestions') await renderSuggestions()
@@ -171,28 +186,65 @@ async function loadView() {
   } catch (error) {
     view.innerHTML = `<section class="card"><h2>Could not load</h2><p>${escapeHtml(errorMessage(error))}</p><button id="retry" class="btn">Retry</button></section>`
     document.querySelector('#retry')?.addEventListener('click', loadView)
+  } finally {
+    view.classList.remove('view-loading')
+    view.removeAttribute('aria-busy')
   }
 }
 
-async function loadMeals() {
+async function loadMeals(force = false) {
+  if (state.mealsLoaded && !force) return
+
   state.meals = unwrap(await supabase
     .from('meals')
     .select('id,household_id,category,name,is_active,recycled_at,created_at')
     .eq('household_id', state.household.id)
     .order('name'))
+
+  state.mealsLoaded = true
 }
 
 async function renderPlanner() {
   const days = sevenDays(state.startDate)
-  await loadMeals()
-  state.selections = unwrap(await supabase
-    .from('meal_selections')
-    .select('household_id,service_date,category,meal_id,updated_at,updated_by')
-    .eq('household_id', state.household.id)
-    .gte('service_date', days[0])
-    .lte('service_date', days[6])
-    .order('service_date'))
+  const cacheKey = plannerCacheKey(state.startDate)
+  const cached = state.plannerCache.get(cacheKey)
 
+  await loadMeals()
+
+  if (cached) {
+    state.selections = cached.selections
+    renderPlannerStructure(days)
+    populatePlannerOptions(cached.availableRows)
+    return
+  }
+
+  const [selectionsResult, availabilityResult] = await Promise.all([
+    supabase
+      .from('meal_selections')
+      .select('household_id,service_date,category,meal_id,updated_at,updated_by')
+      .eq('household_id', state.household.id)
+      .gte('service_date', days[0])
+      .lte('service_date', days[6])
+      .order('service_date'),
+    supabase.rpc('available_meals_for_range', {
+      requested_household_id: state.household.id,
+      requested_start_date: days[0],
+      requested_days: 7
+    })
+  ])
+
+  state.selections = unwrap(selectionsResult)
+  const availableRows = unwrap(availabilityResult)
+  state.plannerCache.set(cacheKey, {
+    selections: state.selections,
+    availableRows
+  })
+
+  renderPlannerStructure(days)
+  populatePlannerOptions(availableRows)
+}
+
+function renderPlannerStructure(days) {
   document.querySelector('#view').innerHTML = `
 ${days.map(date => `
       <section class="card day" data-day="${date}">
@@ -200,8 +252,33 @@ ${days.map(date => `
         ${categories.map(category => renderSlot(date, category)).join('')}
       </section>`).join('')}`
 
-  await Promise.all([...document.querySelectorAll('.meal-select')].map(populateOptions))
-  document.querySelectorAll('.meal-select').forEach(select => select.addEventListener('change', saveSelection))
+  document.querySelectorAll('.meal-select').forEach(select => {
+    select.addEventListener('change', saveSelection)
+  })
+
+  const view = document.querySelector('#view')
+  view.classList.remove('view-loading')
+  view.removeAttribute('aria-busy')
+}
+
+function populatePlannerOptions(availableRows) {
+  const rowsBySlot = new Map()
+
+  for (const row of availableRows) {
+    const key = `${row.service_date}:${row.category}`
+    if (!rowsBySlot.has(key)) rowsBySlot.set(key, [])
+    rowsBySlot.get(key).push(row)
+  }
+
+  document.querySelectorAll('.meal-select').forEach(select => {
+    const { date, category } = select.dataset
+    const current = currentSelection(date, category)
+    const rows = rowsBySlot.get(`${date}:${category}`) || []
+
+    select.innerHTML = '<option value="">Not selected</option>' + rows.map(row =>
+      `<option value="${row.meal_id}" ${row.meal_id === current?.meal_id ? 'selected' : ''}>${escapeHtml(row.meal_name)}</option>`
+    ).join('')
+  })
 }
 
 function renderSlot(date, category) {
@@ -258,6 +335,7 @@ async function saveSelection(event) {
         requested_meal_id: select.value
       }))
     }
+    clearPlannerCache()
     toast(`${titleCase(category)} saved.`)
     await renderPlanner()
   } catch (error) {
@@ -272,10 +350,14 @@ async function loadSuggestionData() {
     .select('*').eq('household_id', state.household.id).order('updated_at', { ascending: false }))
   const ids = state.suggestions.map(x => x.id)
   if (!ids.length) { state.comments=[]; state.revisions=[]; return }
-  state.comments = unwrap(await supabase.from('meal_suggestion_comments')
-    .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('created_at'))
-  state.revisions = unwrap(await supabase.from('meal_suggestion_revisions')
-    .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('revision'))
+  const [commentsResult, revisionsResult] = await Promise.all([
+    supabase.from('meal_suggestion_comments')
+      .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('created_at'),
+    supabase.from('meal_suggestion_revisions')
+      .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('revision')
+  ])
+  state.comments = unwrap(commentsResult)
+  state.revisions = unwrap(revisionsResult)
 }
 
 async function renderSuggestions() {
@@ -358,7 +440,7 @@ async function suggestionAction(event) {
       unwrap(await supabase.rpc('withdraw_meal_suggestion',{requested_suggestion_id:id}))
     } else if(action==='approve') {
       setBusy(button,true,'Approving...')
-      unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:id}))
+      unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:id}));state.mealsLoaded=false;clearPlannerCache()
     } else if(action==='edit') {
       showSuggestionEdit(suggestion); return
     } else if(action==='review') {
@@ -401,7 +483,7 @@ function showAdminApproval(s) {
   document.querySelector('#cancel').addEventListener('click',renderSuggestions)
   document.querySelector('#approve-form').addEventListener('submit',async event=>{
     event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Approving...')
-    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(form.get('name')).trim(),approved_category:form.get('category')}));toast('Meal approved.');await renderSuggestions()}
+    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(form.get('name')).trim(),approved_category:form.get('category')}));state.mealsLoaded=false;clearPlannerCache();toast('Meal approved.');await renderSuggestions()}
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
 }
@@ -438,13 +520,13 @@ async function renderCatalog() {
 
 async function addMeal(event){
   event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Adding...')
-  try{const category=String(form.get('category'));sessionStorage.setItem('mealPlannerMealCategory',category);unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}));toast('Meal added.');await renderCatalog()}
+  try{const category=String(form.get('category'));sessionStorage.setItem('mealPlannerMealCategory',category);unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal added.');await renderCatalog()}
   catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
 }
 
 async function toggleRecycle(event){
   const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.recycle)
-  try{unwrap(await supabase.rpc(meal.is_active?'recycle_meal':'restore_meal',{requested_meal_id:meal.id}));toast(meal.is_active?'Moved to recycle bin.':'Meal restored.');await renderCatalog()}
+  try{unwrap(await supabase.rpc(meal.is_active?'recycle_meal':'restore_meal',{requested_meal_id:meal.id}));state.mealsLoaded=false;clearPlannerCache();toast(meal.is_active?'Moved to recycle bin.':'Meal restored.');await renderCatalog()}
   catch(error){toast(errorMessage(error),'error')}
 }
 
@@ -452,7 +534,7 @@ async function renameMeal(event){
   const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.rename)
   const name=prompt('Meal name',meal.name)
   if(name===null)return
-  try{unwrap(await supabase.from('meals').update({name:name.trim()}).eq('id',meal.id).eq('household_id',state.household.id));toast('Meal renamed.');await renderCatalog()}
+  try{unwrap(await supabase.from('meals').update({name:name.trim()}).eq('id',meal.id).eq('household_id',state.household.id));state.mealsLoaded=false;clearPlannerCache();toast('Meal renamed.');await renderCatalog()}
   catch(error){toast(errorMessage(error),'error')}
 }
 
@@ -528,6 +610,8 @@ function confirmCleanup(kind) {
         const result = unwrap(await supabase.rpc('clear_recycle_bin', {
           requested_household_id: state.household.id
         }))
+        state.mealsLoaded = false
+        clearPlannerCache()
         toast(`Deleted ${result.meals || 0} recycled meal(s).`)
       } else if (kind === 'suggestions') {
         const count = unwrap(await supabase.rpc('clear_suggestion_log', {

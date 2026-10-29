@@ -58,7 +58,7 @@ Run the bootstrap query below after replacing:
 - `MEMBER_AUTH_USER_UUID`
 - Household and display names if desired
 
-```
+```sql
 with new_household as (
   insert into public.households (
     name,
@@ -93,8 +93,8 @@ from new_household;
 
 ## 3. Configure local environment
 
-```bash
-cp .env.example .env.local
+```cmd
+copy .env.example .env.local
 ```
 
 Set:
@@ -108,7 +108,7 @@ The publishable/anon key is intentionally used in the browser. RLS and grants pr
 
 ## 4. Run locally
 
-```bash
+```cmd
 npm install
 npm run dev
 ```
@@ -117,7 +117,7 @@ Open the URL printed by Vite. Sign in using one of the two approved accounts.
 
 ## 5. Build
 
-```bash
+```cmd
 npm run build
 ```
 

@@ -448,6 +448,98 @@ begin
 end;
 $$;
 
+create or replace function public.available_meals_for_range(
+  requested_household_id uuid,
+  requested_start_date date,
+  requested_days integer default 7
+)
+returns table (
+  service_date date,
+  category public.meal_category,
+  meal_id uuid,
+  meal_name text,
+  currently_selected boolean
+)
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $$
+begin
+  if requested_start_date is null then
+    raise exception 'Requested start date is required';
+  end if;
+
+  if requested_days is null or requested_days < 1 or requested_days > 31 then
+    raise exception 'Requested days must be between 1 and 31';
+  end if;
+
+  if not public.is_household_member(requested_household_id) then
+    raise exception 'Household membership required';
+  end if;
+
+  return query
+  with requested_dates as (
+    select generated_date::date as service_date
+    from generate_series(
+      requested_start_date::timestamp,
+      (requested_start_date + requested_days - 1)::timestamp,
+      interval '1 day'
+    ) as generated_date
+  ),
+  requested_slots as (
+    select
+      requested_dates.service_date,
+      category_value.category
+    from requested_dates
+    cross join unnest(enum_range(null::public.meal_category))
+      as category_value(category)
+  )
+  select
+    requested_slots.service_date,
+    requested_slots.category,
+    m.id as meal_id,
+    m.name as meal_name,
+    exists (
+      select 1
+      from public.meal_selections current_selection
+      where current_selection.household_id = requested_household_id
+        and current_selection.service_date = requested_slots.service_date
+        and current_selection.category = requested_slots.category
+        and current_selection.meal_id = m.id
+    ) as currently_selected
+  from requested_slots
+  join public.meals m
+    on m.household_id = requested_household_id
+   and m.category = requested_slots.category
+   and m.is_active = true
+  where
+    not exists (
+      select 1
+      from public.meal_selections previous_selection
+      where previous_selection.household_id = requested_household_id
+        and previous_selection.category = requested_slots.category
+        and previous_selection.meal_id = m.id
+        and previous_selection.service_date
+          between requested_slots.service_date - 6
+              and requested_slots.service_date - 1
+    )
+    or exists (
+      select 1
+      from public.meal_selections current_selection
+      where current_selection.household_id = requested_household_id
+        and current_selection.service_date = requested_slots.service_date
+        and current_selection.category = requested_slots.category
+        and current_selection.meal_id = m.id
+    )
+  order by
+    requested_slots.service_date,
+    requested_slots.category,
+    lower(m.name),
+    m.name;
+end;
+$$;
+
 -- ============================================================
 -- SUGGESTION RPCS - DIRECT SUBMISSION
 -- ============================================================
@@ -917,6 +1009,7 @@ revoke all on function public.restore_meal(uuid) from public;
 revoke all on function public.clear_recycle_bin(uuid) from public;
 revoke all on function public.clear_suggestion_log(uuid) from public;
 revoke all on function public.clear_future_plans(uuid) from public;
+revoke all on function public.available_meals_for_range(uuid, date, integer) from public;
 
 grant execute on function public.available_meals(uuid, public.meal_category, date) to authenticated;
 grant execute on function public.set_meal_selection(uuid, date, public.meal_category, uuid) to authenticated;
@@ -931,6 +1024,7 @@ grant execute on function public.restore_meal(uuid) to authenticated;
 grant execute on function public.clear_recycle_bin(uuid) to authenticated;
 grant execute on function public.clear_suggestion_log(uuid) to authenticated;
 grant execute on function public.clear_future_plans(uuid) to authenticated;
+grant execute on function public.available_meals_for_range(uuid, date, integer) to authenticated;
 
 -- ============================================================
 -- RLS, TABLE GRANTS, AND POLICIES
