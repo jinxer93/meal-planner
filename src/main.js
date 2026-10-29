@@ -180,7 +180,7 @@ ${days.map(date => `
         ${categories.map(category => renderSlot(date, category)).join('')}
       </section>`).join('')}`
 
-  document.querySelectorAll('.meal-select').forEach(select => select.addEventListener('focus', populateOptions, { once: true }))
+  await Promise.all([...document.querySelectorAll('.meal-select')].map(populateOptions))
   document.querySelectorAll('.meal-select').forEach(select => select.addEventListener('change', saveSelection))
 }
 
@@ -195,12 +195,12 @@ function renderSlot(date, category) {
   </div>`
 }
 
-async function populateOptions(event) {
-  const select = event.currentTarget
+async function populateOptions(input) {
+  const select = input instanceof HTMLSelectElement ? input : input.currentTarget
   const date = select.dataset.date
   const category = select.dataset.category
   const current = currentSelection(date, category)
-  select.disabled = true
+  select.setAttribute('aria-busy', 'true')
   try {
     const available = unwrap(await supabase.rpc('available_meals', {
       requested_household_id: state.household.id,
@@ -214,7 +214,7 @@ async function populateOptions(event) {
   } catch (error) {
     toast(errorMessage(error), 'error')
   } finally {
-    select.disabled = false
+    select.removeAttribute('aria-busy')
   }
 }
 
