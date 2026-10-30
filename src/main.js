@@ -107,7 +107,7 @@ async function loadContext() {
 
   const households = unwrap(await supabase
     .from('households')
-    .select('id,name,max_members,created_at')
+    .select('id,name,created_at')
     .eq('id', state.membership.household_id)
     .limit(1))
 
@@ -298,7 +298,7 @@ function populatePlannerOptions(availableRows) {
     const current = currentSelection(date, category)
     const rows = rowsBySlot.get(`${date}:${category}`) || []
 
-    select.innerHTML = '<option value="">Not selected</option>' + rows.map(row =>
+    select.innerHTML = '<option value=""></option>' + rows.map(row =>
       `<option value="${row.meal_id}" ${row.meal_id === current?.meal_id ? 'selected' : ''}>${escapeHtml(row.meal_name)}</option>`
     ).join('')
   })
@@ -306,7 +306,7 @@ function populatePlannerOptions(availableRows) {
 
 function renderSlot(date, category, showLabel = true) {
   const selected = currentSelection(date, category)
-  const selectedName = selected ? mealName(selected.meal_id) : 'Not selected'
+  const selectedName = selected ? mealName(selected.meal_id) : ''
   const label = titleCase(category)
   return `<div class="slot ${showLabel ? '' : 'slot-control-only'}">
     ${showLabel ? `<label for="slot-${date}-${category}">${escapeHtml(label)}</label>` : ''}
@@ -328,7 +328,7 @@ async function populateOptions(input) {
       requested_category: category,
       requested_date: date
     }))
-    select.innerHTML = `<option value="">Not selected</option>` + available.map(meal =>
+    select.innerHTML = `<option value=""></option>` + available.map(meal =>
       `<option value="${meal.id}" ${meal.id === current?.meal_id ? 'selected' : ''}>${escapeHtml(meal.name)}</option>`
     ).join('')
     if (!available.length && !current) toast(`No ${category} meals are currently available.`)
@@ -395,7 +395,6 @@ async function renderSuggestionsSection(forceLoad = false) {
 
   container.innerHTML = `
     <div class="stack">
-      <div><h3>${isAdmin ? 'Add a meal' : 'Suggest a meal'}</h3></div>
       ${isAdmin ? `
         <form id="meal-form" class="grid2">
           <label>Name<input name="name" maxlength="64" required></label>
@@ -409,7 +408,7 @@ async function renderSuggestionsSection(forceLoad = false) {
         </form>`}
     </div>
     <div id="suggestion-history" class="stack suggestion-list-block">
-      <div><h3>${isAdmin ? 'Suggestion review' : 'My suggestions'}</h3><p class="muted">Loading...</p></div>
+      <div><h3>${isAdmin ? 'Review Suggestions' : 'My Suggestions'}</h3><p class="muted">Loading...</p></div>
     </div>`
 
   container.querySelector('#meal-form')?.addEventListener('submit', addMeal)
@@ -435,7 +434,7 @@ function renderSuggestionHistory() {
     : state.suggestions.filter(x => x.suggested_by === state.user.id)
 
   history.innerHTML = `
-    <div><h3>${isAdmin ? 'Suggestion review' : 'My suggestions'}</h3><p class="muted">${isAdmin ? 'Approve, edit and approve, or return submitted meals.' : 'Track submitted, returned and approved meals.'}</p></div>
+    <div><h3>${isAdmin ? 'Review Suggestions' : 'My Suggestions'}</h3></div>
     <div class="list">${visible.length ? visible.map(renderSuggestion).join('') : '<div class="empty">No suggestions yet.</div>'}</div>`
   history.removeAttribute('aria-busy')
   history.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', suggestionAction))
@@ -637,29 +636,29 @@ async function renameMeal(event){
 async function renderHousehold(){
   const isAdmin = state.membership.role === 'admin'
   document.querySelector('#view').innerHTML=`
-    <section class="card stack"><h2>Household</h2>
-      <div><strong>${escapeHtml(state.household.name)}</strong><div class="muted">${state.members.length} of ${state.household.max_members} members</div></div>
-      <div class="list">${state.members.map(m=>`<div class="list-item row space"><span>${escapeHtml(m.display_name)}</span><span class="badge">${escapeHtml(m.role)}</span></div>`).join('')}</div>
-      <div class="notice">Account creation and membership changes are intentionally managed through Supabase administration for this private first release.</div>
-      <button id="household-sign-out" class="btn ghost" type="button">Sign out</button>
-    </section>
     ${isAdmin ? `<section class="card stack">
       <div><h2>Clean up</h2><p class="muted">Permanent admin-only housekeeping. Each action asks for confirmation.</p></div>
       <div class="cleanup-action">
-        <div><strong>Recycle bin</strong><p class="muted">Permanently remove every recycled meal and its linked historical selections and approval records.</p></div>
+        <div><strong>Recycle bin</strong><p class="muted">Permanently remove every deleted meal along with linked historical records.</p></div>
         <button id="clear-recycle" class="btn ghost" type="button">Clear Recycle Bin</button>
       </div>
       <hr>
       <div class="cleanup-action">
-        <div><strong>Suggestion log</strong><p class="muted">Permanently remove approved and withdrawn suggestions. Submitted and returned suggestions remain active.</p></div>
+        <div><strong>Suggestion log</strong><p class="muted">Permanently remove all approved and withdrawn suggestions from history.</p></div>
         <button id="clear-suggestions" class="btn ghost" type="button">Clear Suggestion Log</button>
       </div>
       <hr>
       <div class="cleanup-action">
-        <div><strong>Future plans</strong><p class="muted">Permanently remove all breakfast, lunch and dinner selections after today. Today's plan is kept.</p></div>
+        <div><strong>Future plans</strong><p class="muted">Permanently remove all future meal selections. Today's plan is kept.</p></div>
         <button id="clear-plans" class="btn ghost" type="button">Clear Plans</button>
       </div>
     </section>` : ''}
+    <section class="card stack"><h2>Household</h2>
+      <div><strong>${escapeHtml(state.household.name)}</strong><div class="muted">${state.members.length} members</div></div>
+      <div class="list">${state.members.map(m=>`<div class="list-item row space"><span>${escapeHtml(m.display_name)}</span><span class="badge">${escapeHtml(m.role)}</span></div>`).join('')}</div>
+      <div class="notice">For this initial release, account management is handled exclusively through the backend.</div>
+      <button id="household-sign-out" class="btn ghost" type="button">Sign out</button>
+    </section>
     <dialog id="cleanup-dialog" class="confirm-dialog">
       <form method="dialog" class="stack">
         <h2 id="cleanup-title">Confirm permanent cleanup</h2>
