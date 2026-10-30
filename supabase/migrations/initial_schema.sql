@@ -10,7 +10,7 @@ create extension if not exists pgcrypto;
 -- ============================================================
 
 create type public.household_role as enum ('admin', 'member');
-create type public.meal_category as enum ('breakfast', 'lunch', 'dinner');
+create type public.meal_category as enum ('breakfast', 'lunch_gravy', 'lunch_dry', 'dinner');
 create type public.meal_suggestion_status as enum (
   'submitted',
   'returned',

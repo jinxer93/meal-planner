@@ -4,7 +4,7 @@ import { localISO, sevenDays, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 
 const app = document.querySelector('#app')
-const categories = ['breakfast', 'lunch', 'dinner']
+const categories = ['breakfast', 'lunch_gravy', 'lunch_dry', 'dinner']
 
 const state = {
   session: null,
@@ -23,8 +23,15 @@ const state = {
   revisions: []
 }
 
+const categoryLabels = {
+  breakfast: 'Breakfast',
+  lunch_gravy: 'Lunch Gravy',
+  lunch_dry: 'Lunch Dry',
+  dinner: 'Dinner'
+}
+
 function titleCase(value) {
-  return value.charAt(0).toUpperCase() + value.slice(1)
+  return categoryLabels[value] || value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ')
 }
 
 function currentSelection(date, category) {
@@ -249,7 +256,9 @@ function renderPlannerStructure(days) {
 ${days.map(date => `
       <section class="card day" data-day="${date}">
         <h3>${escapeHtml(formatDay(date))}</h3>
-        ${categories.map(category => renderSlot(date, category)).join('')}
+        ${renderPlannerMealGroup(date, 'Breakfast', ['breakfast'])}
+        ${renderPlannerMealGroup(date, 'Lunch', ['lunch_gravy', 'lunch_dry'])}
+        ${renderPlannerMealGroup(date, 'Dinner', ['dinner'])}
       </section>`).join('')}`
 
   document.querySelectorAll('.meal-select').forEach(select => {
@@ -259,6 +268,15 @@ ${days.map(date => `
   const view = document.querySelector('#view')
   view.classList.remove('view-loading')
   view.removeAttribute('aria-busy')
+}
+
+function renderPlannerMealGroup(date, label, groupCategories) {
+  return `<div class="meal-group">
+    <div class="meal-group-label">${escapeHtml(label)}</div>
+    <div class="meal-group-controls">
+      ${groupCategories.map(category => renderSlot(date, category, false)).join('')}
+    </div>
+  </div>`
 }
 
 function populatePlannerOptions(availableRows) {
@@ -281,12 +299,13 @@ function populatePlannerOptions(availableRows) {
   })
 }
 
-function renderSlot(date, category) {
+function renderSlot(date, category, showLabel = true) {
   const selected = currentSelection(date, category)
   const selectedName = selected ? mealName(selected.meal_id) : 'Not selected'
-  return `<div class="slot">
-    <label for="slot-${date}-${category}">${titleCase(category)}</label>
-    <select class="meal-select" id="slot-${date}-${category}" data-date="${date}" data-category="${category}">
+  const label = titleCase(category)
+  return `<div class="slot ${showLabel ? '' : 'slot-control-only'}">
+    ${showLabel ? `<label for="slot-${date}-${category}">${escapeHtml(label)}</label>` : ''}
+    <select class="meal-select" id="slot-${date}-${category}" data-date="${date}" data-category="${category}" aria-label="${escapeHtml(label)}">
       <option value="${selected?.meal_id || ''}">${escapeHtml(selectedName)}</option>
     </select>
   </div>`
