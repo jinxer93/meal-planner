@@ -20,7 +20,9 @@ const state = {
   selections: [],
   suggestions: [],
   comments: [],
-  revisions: []
+  revisions: [],
+  catalogOpenSections: new Set(),
+  suggestionsSectionLoaded: false
 }
 
 const categoryLabels = {
@@ -156,7 +158,6 @@ function renderShell() {
       <nav class="tabs" aria-label="Main navigation">
         <button class="tab" data-view="planner" type="button">Planner</button>
         <button class="tab" data-view="catalog" type="button">Meals</button>
-        <button class="tab" data-view="suggestions" type="button">Suggestions</button>
       </nav>
 
       <section id="view" class="stack" aria-live="polite"></section>
@@ -171,7 +172,12 @@ function renderShell() {
     </main>`
 
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', async () => {
-    state.view = button.dataset.view
+    const nextView = button.dataset.view
+    if (nextView === 'catalog' && state.view !== 'catalog') {
+      state.catalogOpenSections.clear()
+      state.suggestionsSectionLoaded = false
+    }
+    state.view = nextView
     await loadView()
   }))
 }
@@ -187,7 +193,6 @@ async function loadView() {
 
   try {
     if (state.view === 'planner') await renderPlanner()
-    else if (state.view === 'suggestions') await renderSuggestions()
     else if (state.view === 'catalog') await renderCatalog()
     else await renderHousehold()
   } catch (error) {
@@ -379,28 +384,61 @@ async function loadSuggestionData() {
   state.revisions = unwrap(revisionsResult)
 }
 
-async function renderSuggestions() {
-  await loadSuggestionData()
+async function renderSuggestionsSection(forceLoad = false) {
+  const container = document.querySelector('#suggestions-section-content')
+  if (!container) return
+
   const isAdmin = state.membership.role === 'admin'
-  const visible = isAdmin ? state.suggestions : state.suggestions.filter(x => x.suggested_by === state.user.id)
-  const rememberedCategory = sessionStorage.getItem('mealPlannerSuggestionCategory') || 'breakfast'
+  const rememberedCategory = sessionStorage.getItem(
+    isAdmin ? 'mealPlannerMealCategory' : 'mealPlannerSuggestionCategory'
+  ) || 'breakfast'
 
-  document.querySelector('#view').innerHTML = `
-    <section class="card stack">
-      <div><h2>Suggest a meal</h2><p class="muted">Submit a meal directly for admin review.</p></div>
-      <form id="inline-suggestion-form" class="grid2">
-        <label>Meal name<input name="name" maxlength="64" autocomplete="off" required></label>
-        <label>Category<select name="category">${categories.map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
-        <button class="btn" type="submit">Submit suggestion</button>
-      </form>
-    </section>
-    <section class="card stack">
-      <div><h2>${isAdmin ? 'Suggestion review' : 'My suggestions'}</h2><p class="muted">${isAdmin ? 'Approve, edit and approve, or return submitted meals.' : 'Track submitted, returned and approved meals.'}</p></div>
-      <div class="list">${visible.length ? visible.map(renderSuggestion).join('') : '<div class="empty">No suggestions yet.</div>'}</div>
-    </section>`
+  container.innerHTML = `
+    <div class="stack">
+      <div><h3>${isAdmin ? 'Add a meal' : 'Suggest a meal'}</h3></div>
+      ${isAdmin ? `
+        <form id="meal-form" class="grid2">
+          <label>Name<input name="name" maxlength="64" required></label>
+          <label>Category<select id="meal-category" name="category">${categories.map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+          <button class="btn" type="submit">Add meal</button>
+        </form>` : `
+        <form id="inline-suggestion-form" class="grid2">
+          <label>Meal name<input name="name" maxlength="64" autocomplete="off" required></label>
+          <label>Category<select name="category">${categories.map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+          <button class="btn" type="submit">Submit suggestion</button>
+        </form>`}
+    </div>
+    <div id="suggestion-history" class="stack suggestion-list-block">
+      <div><h3>${isAdmin ? 'Suggestion review' : 'My suggestions'}</h3><p class="muted">Loading...</p></div>
+    </div>`
 
-  document.querySelector('#inline-suggestion-form').addEventListener('submit', submitInlineSuggestion)
-  document.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', suggestionAction))
+  container.querySelector('#meal-form')?.addEventListener('submit', addMeal)
+  container.querySelector('#inline-suggestion-form')?.addEventListener('submit', submitInlineSuggestion)
+
+  if (forceLoad || !state.suggestionsSectionLoaded) {
+    const history = container.querySelector('#suggestion-history')
+    history.setAttribute('aria-busy', 'true')
+    await loadSuggestionData()
+    state.suggestionsSectionLoaded = true
+  }
+
+  renderSuggestionHistory()
+}
+
+function renderSuggestionHistory() {
+  const history = document.querySelector('#suggestion-history')
+  if (!history) return
+
+  const isAdmin = state.membership.role === 'admin'
+  const visible = isAdmin
+    ? state.suggestions
+    : state.suggestions.filter(x => x.suggested_by === state.user.id)
+
+  history.innerHTML = `
+    <div><h3>${isAdmin ? 'Suggestion review' : 'My suggestions'}</h3><p class="muted">${isAdmin ? 'Approve, edit and approve, or return submitted meals.' : 'Track submitted, returned and approved meals.'}</p></div>
+    <div class="list">${visible.length ? visible.map(renderSuggestion).join('') : '<div class="empty">No suggestions yet.</div>'}</div>`
+  history.removeAttribute('aria-busy')
+  history.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', suggestionAction))
 }
 
 async function submitInlineSuggestion(event) {
@@ -419,7 +457,7 @@ async function submitInlineSuggestion(event) {
       suggested_category: category
     }))
       toast('Suggestion submitted.')
-    await renderSuggestions()
+    await renderSuggestionsSection(true)
     document.querySelector('#inline-suggestion-form input[name="name"]')?.focus()
   } catch (error) {
     setBusy(button, false)
@@ -467,79 +505,118 @@ async function suggestionAction(event) {
     } else if(action==='return') {
       showReturn(suggestion); return
     }
-    toast('Suggestion updated.'); await renderSuggestions()
+    toast('Suggestion updated.'); await renderSuggestionsSection(true)
   } catch(error) { setBusy(button,false); toast(errorMessage(error),'error') }
 }
 
 function showSuggestionEdit(s) {
   const returned=s.status==='returned'
-  document.querySelector('#view').innerHTML=`<section class="card stack"><h2>${returned?'Revise and resubmit':'Edit draft'}</h2>
+  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>${returned?'Revise and resubmit':'Edit draft'}</h2>
     <form id="edit-suggestion" class="stack">
       <label>Meal name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
       <label>Category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
       ${returned?'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>':''}
       <div class="row wrap"><button class="btn" type="submit">${returned?'Resubmit':'Save draft'}</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
     </form></section>`
-  document.querySelector('#cancel').addEventListener('click',renderSuggestions)
+  document.querySelector('#cancel').addEventListener('click',() => renderSuggestionsSection())
   document.querySelector('#edit-suggestion').addEventListener('submit',async event=>{
     event.preventDefault(); const form=new FormData(event.currentTarget); const button=event.submitter; setBusy(button,true,'Saving...')
     try {
       const args={requested_suggestion_id:s.id,revised_name:String(form.get('name')).trim(),revised_category:form.get('category')}
       if(returned){args.member_reply=String(form.get('reply')||'').trim()||null; unwrap(await supabase.rpc('resubmit_meal_suggestion',args))}
       else unwrap(await supabase.rpc('edit_meal_suggestion_draft',args))
-      toast(returned?'Resubmitted.':'Draft updated.'); await renderSuggestions()
+      toast(returned?'Resubmitted.':'Draft updated.'); await renderSuggestionsSection(true)
     }catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
 }
 
 function showAdminApproval(s) {
-  document.querySelector('#view').innerHTML=`<section class="card stack"><h2>Edit and approve</h2>
+  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>Edit and approve</h2>
     <form id="approve-form" class="stack">
       <label>Approved name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
       <label>Approved category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
       <div class="row wrap"><button class="btn" type="submit">Approve</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
     </form></section>`
-  document.querySelector('#cancel').addEventListener('click',renderSuggestions)
+  document.querySelector('#cancel').addEventListener('click',() => renderSuggestionsSection())
   document.querySelector('#approve-form').addEventListener('submit',async event=>{
     event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Approving...')
-    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(form.get('name')).trim(),approved_category:form.get('category')}));state.mealsLoaded=false;clearPlannerCache();toast('Meal approved.');await renderSuggestions()}
+    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(form.get('name')).trim(),approved_category:form.get('category')}));state.mealsLoaded=false;clearPlannerCache();toast('Meal approved.');await renderSuggestionsSection(true)}
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
 }
 
 function showReturn(s) {
-  document.querySelector('#view').innerHTML=`<section class="card stack"><h2>Return suggestion</h2>
+  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>Return suggestion</h2>
     <p><strong>${escapeHtml(s.name)}</strong></p>
     <form id="return-form" class="stack"><label>Comment<textarea name="comment" maxlength="128" rows="3" required></textarea></label>
     <div class="row wrap"><button class="btn" type="submit">Return</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div></form></section>`
-  document.querySelector('#cancel').addEventListener('click',renderSuggestions)
+  document.querySelector('#cancel').addEventListener('click',() => renderSuggestionsSection())
   document.querySelector('#return-form').addEventListener('submit',async event=>{
     event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Returning...')
-    try{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:String(form.get('comment')).trim()}));toast('Suggestion returned.');await renderSuggestions()}
+    try{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:String(form.get('comment')).trim()}));toast('Suggestion returned.');await renderSuggestionsSection(true)}
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
 }
 
 async function renderCatalog() {
   await loadMeals()
-  const isAdmin=state.membership.role==='admin'
-  document.querySelector('#view').innerHTML=`
-    ${isAdmin?`<section class="card stack"><h2>Add approved meal</h2><form id="meal-form" class="grid2">
-      <label>Name<input name="name" maxlength="64" required></label>
-      <label>Category<select id="meal-category" name="category">${categories.map(x=>`<option value="${x}" ${x === (sessionStorage.getItem('mealPlannerMealCategory') || 'breakfast') ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
-      <button class="btn" type="submit">Add meal</button></form></section>`:''}
-    ${categories.map(category=>`<section class="card stack"><h2>${titleCase(category)}</h2><div class="list">
-      ${state.meals.filter(x=>x.category===category).map(meal=>`<div class="list-item row space"><div><strong>${escapeHtml(meal.name)}</strong><br><span class="muted">${meal.is_active?'Active':'Recycled'}</span></div>
-      ${isAdmin?`<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn ${meal.is_active?'danger':'secondary'} small" data-recycle="${meal.id}">${meal.is_active?'Delete':'Restore'}</button></div>`:''}</div>`).join('')||'<div class="empty">No meals saved.</div>'}
-    </div></section>`).join('')}`
-  document.querySelector('#meal-form')?.addEventListener('submit',addMeal)
-  document.querySelectorAll('[data-recycle]').forEach(b=>b.addEventListener('click',toggleRecycle))
-  document.querySelectorAll('[data-rename]').forEach(b=>b.addEventListener('click',renameMeal))
+  const isAdmin = state.membership.role === 'admin'
+
+  document.querySelector('#view').innerHTML = `
+    ${categories.map(category => renderCatalogDisclosure(category, titleCase(category), renderMealCategory(category, isAdmin))).join('')}
+    ${renderCatalogDisclosure('suggestions', 'Add Meals', '')}`
+
+  document.querySelectorAll('[data-catalog-toggle]').forEach(button => button.addEventListener('click', toggleCatalogDisclosure))
+  document.querySelectorAll('[data-recycle]').forEach(button => button.addEventListener('click', toggleRecycle))
+  document.querySelectorAll('[data-rename]').forEach(button => button.addEventListener('click', renameMeal))
+  if (state.catalogOpenSections.has('suggestions')) await renderSuggestionsSection()
+}
+
+function renderCatalogDisclosure(key, label, content) {
+  const isOpen = state.catalogOpenSections.has(key)
+  return `<section class="card catalog-section">
+    <button class="catalog-section-heading" type="button" data-catalog-toggle="${key}" aria-expanded="${isOpen}"><h2>${escapeHtml(label)}</h2></button>
+    <div id="${key === 'suggestions' ? 'suggestions-section-content' : `catalog-section-${key}`}" class="catalog-section-content" ${isOpen ? '' : 'hidden'}>${content}</div>
+  </section>`
+}
+
+function renderMealCategory(category, isAdmin) {
+  const meals = state.meals.filter(meal => meal.category === category)
+  return `<div class="list">
+    ${meals.map(meal => `<div class="list-item row space"><div><strong>${escapeHtml(meal.name)}</strong><br><span class="muted">${meal.is_active ? 'Active' : 'Recycled'}</span></div>
+      ${isAdmin ? `<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn ${meal.is_active ? 'danger' : 'secondary'} small" data-recycle="${meal.id}">${meal.is_active ? 'Delete' : 'Restore'}</button></div>` : ''}</div>`).join('') || '<div class="empty">No meals saved.</div>'}
+  </div>`
+}
+
+async function toggleCatalogDisclosure(event) {
+  const button = event.currentTarget
+  const key = button.dataset.catalogToggle
+  const content = button.nextElementSibling
+  const opening = !state.catalogOpenSections.has(key)
+
+  if (opening) state.catalogOpenSections.add(key)
+  else state.catalogOpenSections.delete(key)
+  button.setAttribute('aria-expanded', String(opening))
+  content.hidden = !opening
+
+  if (opening && key === 'suggestions' && !state.suggestionsSectionLoaded) {
+    button.disabled = true
+    try {
+      await renderSuggestionsSection()
+    } catch (error) {
+      state.catalogOpenSections.delete(key)
+      button.setAttribute('aria-expanded', 'false')
+      content.hidden = true
+      toast(errorMessage(error), 'error')
+    } finally {
+      button.disabled = false
+    }
+  }
 }
 
 async function addMeal(event){
   event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Adding...')
-  try{const category=String(form.get('category'));sessionStorage.setItem('mealPlannerMealCategory',category);unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal added.');await renderCatalog()}
+  try{const category=String(form.get('category'));sessionStorage.setItem('mealPlannerMealCategory',category);unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal added.');await renderSuggestionsSection()}
   catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
 }
 
