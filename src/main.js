@@ -260,8 +260,7 @@ function renderPlannerStructure(days) {
   document.querySelector('#view').innerHTML = `
 ${days.map(date => `
       <section class="card day" data-day="${date}">
-        <h3>${escapeHtml(formatDay(date))}</h3>
-        ${renderPlannerMealGroup(date, 'Breakfast', ['breakfast'])}
+        ${renderPlannerMealGroup(date, 'Breakfast', ['breakfast'], formatDay(date))}
         ${renderPlannerMealGroup(date, 'Lunch', ['lunch_gravy', 'lunch_dry'])}
         ${renderPlannerMealGroup(date, 'Dinner', ['dinner'])}
       </section>`).join('')}`
@@ -275,9 +274,12 @@ ${days.map(date => `
   view.removeAttribute('aria-busy')
 }
 
-function renderPlannerMealGroup(date, label, groupCategories) {
+function renderPlannerMealGroup(date, label, groupCategories, dateLabel = '') {
   return `<div class="meal-group">
-    <div class="meal-group-label">${escapeHtml(label)}</div>
+    <div class="meal-group-heading">
+      <div class="meal-group-label">${escapeHtml(label)}</div>
+      ${dateLabel ? `<div class="meal-group-date">${escapeHtml(dateLabel)}</div>` : ''}
+    </div>
     <div class="meal-group-controls">
       ${groupCategories.map(category => renderSlot(date, category, false)).join('')}
     </div>
