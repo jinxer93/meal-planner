@@ -16,8 +16,12 @@ export function addDays(value, days) {
   return localISO(date)
 }
 
+export function daysFrom(start, count) {
+  return Array.from({ length: count }, (_, index) => addDays(start, index))
+}
+
 export function sevenDays(start) {
-  return Array.from({ length: 7 }, (_, index) => addDays(start, index))
+  return daysFrom(start, 7)
 }
 
 export function formatDay(value) {

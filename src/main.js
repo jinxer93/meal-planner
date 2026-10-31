@@ -1,6 +1,6 @@
 import './styles.css'
 import { supabase, unwrap } from './supabase.js'
-import { localISO, sevenDays, addDays, formatDay } from './date.js'
+import { localISO, daysFrom, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 
 const app = document.querySelector('#app')
@@ -13,6 +13,7 @@ const state = {
   membership: null,
   members: [],
   startDate: localISO(),
+  plannerDayCount: 4,
   view: 'planner',
   meals: [],
   mealsLoaded: false,
@@ -44,8 +45,13 @@ function mealName(id) {
   return state.meals.find(x => x.id === id)?.name || 'Unknown meal'
 }
 
-function plannerCacheKey(startDate) {
-  return `${state.household.id}:${startDate}`
+function memberDisplayName(userId) {
+  if (userId === state.user.id) return 'You'
+  return state.members.find(member => member.user_id === userId)?.display_name || 'Undefined'
+}
+
+function plannerCacheKey(startDate, dayCount) {
+  return `${state.household.id}:${startDate}:${dayCount}`
 }
 
 function clearPlannerCache() {
@@ -156,18 +162,16 @@ function renderShell() {
   app.innerHTML = `
     <main class="shell stack">
       <nav class="tabs" aria-label="Main navigation">
-        <button class="tab" data-view="planner" type="button">Planner</button>
-        <button class="tab" data-view="catalog" type="button">Meals</button>
+        <button class="tab" data-view="planner" type="button">Plan</button>
+        <button class="tab" data-view="catalog" type="button">Manage</button>
       </nav>
-
       <section id="view" class="stack" aria-live="polite"></section>
-
       <footer class="account-footer">
         <div class="account-details">
           <h1 class="brand">${escapeHtml(state.household.name)}</h1>
           <div class="muted">${escapeHtml(state.membership.display_name)} · ${escapeHtml(state.membership.role)}</div>
         </div>
-        <button class="btn ghost small household-open" data-view="household" type="button">Household</button>
+        <button id="footer-action" class="btn ghost small" type="button"></button>
       </footer>
     </main>`
 
@@ -180,6 +184,43 @@ function renderShell() {
     state.view = nextView
     await loadView()
   }))
+  updateFooterAction()
+}
+
+function updateFooterAction() {
+  const button = document.querySelector('#footer-action')
+  if (!button) return
+
+  if (state.view === 'planner' && state.plannerDayCount < 8) {
+    button.hidden = false
+    button.disabled = false
+    button.textContent = 'Plan Ahead'
+    button.onclick = showMorePlannerDays
+    return
+  }
+
+  button.hidden = false
+  button.textContent = 'Settings'
+  button.disabled = state.view === 'household'
+  button.onclick = async () => {
+    state.view = 'household'
+    await loadView()
+  }
+}
+
+async function showMorePlannerDays(event) {
+  const button = event.currentTarget
+  const previousCount = state.plannerDayCount
+  setBusy(button, true, 'Loading...')
+  state.plannerDayCount = 8
+  try {
+    await renderPlanner()
+    updateFooterAction()
+  } catch (error) {
+    state.plannerDayCount = previousCount
+    setBusy(button, false)
+    toast(errorMessage(error), 'error')
+  }
 }
 
 async function loadView() {
@@ -201,6 +242,7 @@ async function loadView() {
   } finally {
     view.classList.remove('view-loading')
     view.removeAttribute('aria-busy')
+    updateFooterAction()
   }
 }
 
@@ -217,8 +259,8 @@ async function loadMeals(force = false) {
 }
 
 async function renderPlanner() {
-  const days = sevenDays(state.startDate)
-  const cacheKey = plannerCacheKey(state.startDate)
+  const days = daysFrom(state.startDate, state.plannerDayCount)
+  const cacheKey = plannerCacheKey(state.startDate, state.plannerDayCount)
   const cached = state.plannerCache.get(cacheKey)
 
   await loadMeals()
@@ -236,12 +278,12 @@ async function renderPlanner() {
       .select('household_id,service_date,category,meal_id,updated_at,updated_by')
       .eq('household_id', state.household.id)
       .gte('service_date', days[0])
-      .lte('service_date', days[6])
+      .lte('service_date', days[days.length - 1])
       .order('service_date'),
     supabase.rpc('available_meals_for_range', {
       requested_household_id: state.household.id,
       requested_start_date: days[0],
-      requested_days: 7
+      requested_days: state.plannerDayCount
     })
   ])
 
@@ -474,14 +516,14 @@ function renderSuggestion(s) {
   const canEdit = own && ['draft','returned'].includes(s.status)
   return `<article class="list-item stack" data-suggestion="${s.id}">
     <div class="row space"><strong>${escapeHtml(s.name)}</strong><span class="badge ${s.status}">${escapeHtml(s.status)}</span></div>
-    <div class="muted">${titleCase(s.category)} · revision ${s.revision}</div>
-    ${comments.length ? `<div class="stack">${comments.map(c => `<div class="comment"><strong>${c.author_id === state.user.id ? 'You' : 'Household member'}:</strong> ${escapeHtml(c.body)}</div>`).join('')}</div>` : ''}
-    ${revisions.length > 1 ? `<details><summary>Revision history</summary>${revisions.map(r => `<p class="muted">v${r.revision}: ${escapeHtml(r.name)} · ${titleCase(r.category)}</p>`).join('')}</details>` : ''}
+    <div class="muted">${titleCase(s.category)}</div>
+    ${comments.length ? `<div class="stack">${comments.map(c => `<div class="comment"><strong>${memberDisplayName(c.author_id)}:</strong> ${escapeHtml(c.body)}</div>`).join('')}</div>` : ''}
+    ${revisions.length > 1 ? `<details><summary>Previous versions</summary>${revisions.map(r => `<p class="muted">${escapeHtml(r.name)} · ${titleCase(r.category)}</p>`).join('')}</details>` : ''}
     <div class="row wrap">
       ${s.status === 'draft' && own ? '<button class="btn small" data-action="submit">Submit</button>' : ''}
       ${canEdit ? '<button class="btn secondary small" data-action="edit">Edit</button>' : ''}
       ${['draft','submitted'].includes(s.status) && own ? '<button class="btn ghost small" data-action="withdraw">Withdraw</button>' : ''}
-      ${isAdmin && s.status === 'submitted' ? '<button class="btn small" data-action="approve">Approve</button><button class="btn secondary small" data-action="review">Edit & approve</button><button class="btn ghost small" data-action="return">Return</button>' : ''}
+      ${isAdmin && s.status === 'submitted' ? '<button class="btn small" data-action="approve">Approve</button><button class="btn secondary small" data-action="review">Review</button><button class="btn ghost small" data-action="return">Return</button>' : ''}
     </div>
   </article>`
 }
@@ -532,7 +574,7 @@ function showSuggestionEdit(s) {
 }
 
 function showAdminApproval(s) {
-  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>Edit and approve</h2>
+  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h3>Review</h3>
     <form id="approve-form" class="stack">
       <label>Approved name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
       <label>Approved category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
