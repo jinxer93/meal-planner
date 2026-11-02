@@ -14,6 +14,7 @@ create type public.meal_category as enum ('breakfast', 'lunch_gravy', 'lunch_dry
 create type public.meal_suggestion_status as enum (
   'submitted',
   'returned',
+  'rejected',
   'approved',
   'withdrawn'
 );
@@ -141,7 +142,7 @@ create table public.meal_suggestions (
   constraint meal_suggestions_review_state_check
     check (
       (
-        status in ('returned', 'approved')
+        status in ('returned', 'rejected', 'approved')
         and reviewed_by is not null
         and reviewed_at is not null
       )
@@ -797,6 +798,33 @@ begin
 end;
 $$;
 
+create or replace function public.reject_meal_suggestion(
+  requested_suggestion_id uuid,
+  rejection_comment text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  suggestion_record public.meal_suggestions%rowtype;
+  clean_comment text;
+begin
+  clean_comment := trim(rejection_comment);
+  if clean_comment = '' or length(clean_comment) > 128 then
+    raise exception 'Rejection reason must be 1-128 characters';
+  end if;
+  select * into suggestion_record from public.meal_suggestions where id = requested_suggestion_id for update;
+  if suggestion_record.id is null then raise exception 'Suggestion not found'; end if;
+  if not public.is_household_admin(suggestion_record.household_id) then raise exception 'Household admin access required'; end if;
+  if suggestion_record.status <> 'submitted' then raise exception 'Only submitted suggestions can be rejected'; end if;
+  update public.meal_suggestions set status='rejected', reviewed_by=(select auth.uid()), reviewed_at=now() where id=suggestion_record.id;
+  insert into public.meal_suggestion_comments(household_id,suggestion_id,author_id,body)
+  values(suggestion_record.household_id,suggestion_record.id,(select auth.uid()),clean_comment);
+end;
+$$;
+
 create or replace function public.withdraw_meal_suggestion(
   requested_suggestion_id uuid
 )
@@ -822,8 +850,8 @@ begin
   if suggestion_record.suggested_by <> (select auth.uid()) then
     raise exception 'Only the submitting member can withdraw';
   end if;
-  if suggestion_record.status <> 'submitted' then
-    raise exception 'Only submitted suggestions can be withdrawn';
+  if suggestion_record.status not in ('submitted', 'returned') then
+    raise exception 'Only submitted or returned suggestions can be withdrawn';
   end if;
 
   update public.meal_suggestions
@@ -963,7 +991,7 @@ begin
 
   delete from public.meal_suggestions s
   where s.household_id = requested_household_id
-    and s.status in ('approved', 'withdrawn');
+    and s.status in ('approved', 'rejected', 'withdrawn');
   get diagnostics deleted_count = row_count;
   return deleted_count;
 end;
@@ -1003,6 +1031,7 @@ revoke all on function public.create_meal_suggestion(uuid, text, public.meal_cat
 revoke all on function public.return_meal_suggestion(uuid, text) from public;
 revoke all on function public.resubmit_meal_suggestion(uuid, text, public.meal_category, text) from public;
 revoke all on function public.approve_meal_suggestion(uuid, text, public.meal_category) from public;
+revoke all on function public.reject_meal_suggestion(uuid, text) from public;
 revoke all on function public.withdraw_meal_suggestion(uuid) from public;
 revoke all on function public.recycle_meal(uuid) from public;
 revoke all on function public.restore_meal(uuid) from public;
@@ -1018,6 +1047,7 @@ grant execute on function public.create_meal_suggestion(uuid, text, public.meal_
 grant execute on function public.return_meal_suggestion(uuid, text) to authenticated;
 grant execute on function public.resubmit_meal_suggestion(uuid, text, public.meal_category, text) to authenticated;
 grant execute on function public.approve_meal_suggestion(uuid, text, public.meal_category) to authenticated;
+grant execute on function public.reject_meal_suggestion(uuid, text) to authenticated;
 grant execute on function public.withdraw_meal_suggestion(uuid) to authenticated;
 grant execute on function public.recycle_meal(uuid) to authenticated;
 grant execute on function public.restore_meal(uuid) to authenticated;

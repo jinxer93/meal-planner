@@ -508,48 +508,84 @@ async function submitInlineSuggestion(event) {
   }
 }
 
-function renderSuggestion(s) {
+function groupSuggestionHistory(revisions, comments) {
+  const orderedRevisions = [...revisions].sort(
+    (left, right) => new Date(left.created_at) - new Date(right.created_at)
+  )
+  const orderedComments = [...comments].sort(
+    (left, right) => new Date(left.created_at) - new Date(right.created_at)
+  )
+
+  return orderedRevisions.map((revision, index) => {
+    const revisionTime = new Date(revision.created_at)
+    const nextRevision = orderedRevisions[index + 1]
+    const nextRevisionTime = nextRevision ? new Date(nextRevision.created_at) : null
+
+    return {
+      revision,
+      comments: orderedComments.filter(comment => {
+        const commentTime = new Date(comment.created_at)
+        return commentTime >= revisionTime && (!nextRevisionTime || commentTime < nextRevisionTime)
+      })
+    }
+  })
+}
+
+function renderSuggestionComments(comments) {
+  if (!comments.length) return ''
+  return `<div class="stack">${comments.map(comment => `
+    <div class="comment"><strong>${escapeHtml(memberDisplayName(comment.author_id))}:</strong> ${escapeHtml(comment.body)}</div>
+  `).join('')}</div>`
+}
+
+function renderSuggestionConversation(s) {
   const comments = state.comments.filter(x => x.suggestion_id === s.id)
   const revisions = state.revisions.filter(x => x.suggestion_id === s.id)
+  const groups = groupSuggestionHistory(revisions, comments)
+  const current = groups.at(-1)
+  const previous = groups.slice(0, -1).reverse()
+  return `${renderSuggestionComments(current?.comments || [])}
+    ${previous.length ? `<div class="stack suggestion-history">${previous.map(group => `<div class="stack">
+      <div class="muted">${escapeHtml(group.revision.name)} · ${titleCase(group.revision.category)}</div>
+      ${renderSuggestionComments(group.comments)}</div>`).join('')}</div>` : ''}`
+}
+
+function renderSuggestion(s) {
   const isAdmin = state.membership.role === 'admin'
   const own = s.suggested_by === state.user.id
-  const canEdit = own && ['draft','returned'].includes(s.status)
+  const canEdit = own && s.status === 'returned'
+  const canWithdraw = own && ['submitted', 'returned'].includes(s.status)
   return `<article class="list-item stack" data-suggestion="${s.id}">
     <div class="row space"><strong>${escapeHtml(s.name)}</strong><span class="badge ${s.status}">${escapeHtml(s.status)}</span></div>
     <div class="muted">${titleCase(s.category)}</div>
-    ${comments.length ? `<div class="stack">${comments.map(c => `<div class="comment"><strong>${memberDisplayName(c.author_id)}:</strong> ${escapeHtml(c.body)}</div>`).join('')}</div>` : ''}
-    ${revisions.length > 1 ? `<details><summary>Previous versions</summary>${revisions.map(r => `<p class="muted">${escapeHtml(r.name)} · ${titleCase(r.category)}</p>`).join('')}</details>` : ''}
+    ${renderSuggestionConversation(s)}
     <div class="row wrap">
-      ${s.status === 'draft' && own ? '<button class="btn small" data-action="submit">Submit</button>' : ''}
-      ${canEdit ? '<button class="btn secondary small" data-action="edit">Edit</button>' : ''}
-      ${['draft','submitted'].includes(s.status) && own ? '<button class="btn ghost small" data-action="withdraw">Withdraw</button>' : ''}
-      ${isAdmin && s.status === 'submitted' ? '<button class="btn small" data-action="approve">Approve</button><button class="btn secondary small" data-action="review">Review</button><button class="btn ghost small" data-action="return">Return</button>' : ''}
+      ${canEdit ? '<button class="btn secondary small" data-action="edit">Review</button>' : ''}
+      ${canWithdraw ? '<button class="btn caution small" data-action="withdraw">Withdraw</button>' : ''}
+      ${isAdmin && s.status === 'submitted' ? '<button class="btn secondary small" data-action="review">Review</button>' : ''}
     </div>
   </article>`
 }
 
 async function suggestionAction(event) {
-  const button=event.currentTarget
-  const article=button.closest('[data-suggestion]')
-  const id=article.dataset.suggestion
-  const suggestion=state.suggestions.find(x=>x.id===id)
-  const action=button.dataset.action
+  const button = event.currentTarget
+  const id = button.closest('[data-suggestion]').dataset.suggestion
+  const suggestion = state.suggestions.find(x => x.id === id)
   try {
-    if(action==='withdraw') {
-      if(!confirm('Withdraw this suggestion?')) return
-      unwrap(await supabase.rpc('withdraw_meal_suggestion',{requested_suggestion_id:id}))
-    } else if(action==='approve') {
-      setBusy(button,true,'Approving...')
-      unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:id}));state.mealsLoaded=false;clearPlannerCache()
-    } else if(action==='edit') {
+    if (button.dataset.action === 'withdraw') {
+      if (!confirm('Withdraw this suggestion?')) return
+      unwrap(await supabase.rpc('withdraw_meal_suggestion', { requested_suggestion_id: id }))
+    } else if (button.dataset.action === 'edit') {
       showSuggestionEdit(suggestion); return
-    } else if(action==='review') {
-      showAdminApproval(suggestion); return
-    } else if(action==='return') {
-      showReturn(suggestion); return
+    } else if (button.dataset.action === 'review') {
+      showAdminReview(suggestion); return
     }
-    toast('Suggestion updated.'); await renderSuggestionsSection(true)
-  } catch(error) { setBusy(button,false); toast(errorMessage(error),'error') }
+    toast('Suggestion updated.')
+    await renderSuggestionsSection(true)
+  } catch (error) {
+    setBusy(button, false)
+    toast(errorMessage(error), 'error')
+  }
 }
 
 function showSuggestionEdit(s) {
@@ -573,31 +609,50 @@ function showSuggestionEdit(s) {
   })
 }
 
-function showAdminApproval(s) {
-  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h3>Review</h3>
-    <form id="approve-form" class="stack">
-      <label>Approved name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
-      <label>Approved category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
-      <div class="row wrap"><button class="btn" type="submit">Approve</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
+function showAdminReview(s) {
+  const container = document.querySelector('#suggestions-section-content')
+  container.innerHTML = `<section class="card stack"><h3>Review</h3>
+    <div class="list-item stack">
+      <div class="row space"><strong>${escapeHtml(s.name)}</strong><span class="badge ${s.status}">${escapeHtml(s.status)}</span></div>
+      <div class="muted">${titleCase(s.category)}</div>${renderSuggestionConversation(s)}
+    </div>
+    <form id="review-form" class="stack">
+      <label>Meal name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
+      <label>Category<select name="category">${categories.map(x => `<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
+      <div class="row wrap">
+        <button class="btn" type="submit">Approve</button>
+        <button class="btn secondary" type="button" data-decision="return">Return</button>
+        <button class="btn caution" type="button" data-decision="reject">Reject</button>
+        <button id="cancel-review" class="btn ghost" type="button">Cancel</button>
+      </div>
+      <div id="decision-panel" class="stack" hidden>
+        <label><span id="decision-label">Reason</span><textarea id="decision-reason" maxlength="128" rows="3" required></textarea></label>
+        <div class="row wrap"><button id="confirm-decision" class="btn" type="button"></button><button id="cancel-decision" class="btn ghost" type="button">Cancel</button></div>
+      </div>
     </form></section>`
-  document.querySelector('#cancel').addEventListener('click',() => renderSuggestionsSection())
-  document.querySelector('#approve-form').addEventListener('submit',async event=>{
-    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Approving...')
-    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(form.get('name')).trim(),approved_category:form.get('category')}));state.mealsLoaded=false;clearPlannerCache();toast('Meal approved.');await renderSuggestionsSection(true)}
+  const form=container.querySelector('#review-form'), panel=container.querySelector('#decision-panel'), reason=container.querySelector('#decision-reason'), confirmButton=container.querySelector('#confirm-decision')
+  let decision=null
+  container.querySelector('#cancel-review').addEventListener('click',()=>renderSuggestionsSection())
+  container.querySelector('#cancel-decision').addEventListener('click',()=>{decision=null;panel.hidden=true;reason.value=''})
+  container.querySelectorAll('[data-decision]').forEach(button=>button.addEventListener('click',()=>{
+    decision=button.dataset.decision;panel.hidden=false
+    container.querySelector('#decision-label').textContent=decision==='reject'?'Rejection reason':'Return reason'
+    confirmButton.textContent=decision==='reject'?'Reject permanently':'Confirm Return'
+    confirmButton.className=decision==='reject'?'btn danger':'btn secondary';reason.focus()
+  }))
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();const data=new FormData(form),button=event.submitter;setBusy(button,true,'Approving...')
+    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(data.get('name')).trim(),approved_category:data.get('category')}));state.mealsLoaded=false;clearPlannerCache();toast('Meal approved.');await renderSuggestionsSection(true)}
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
-}
-
-function showReturn(s) {
-  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>Return suggestion</h2>
-    <p><strong>${escapeHtml(s.name)}</strong></p>
-    <form id="return-form" class="stack"><label>Comment<textarea name="comment" maxlength="128" rows="3" required></textarea></label>
-    <div class="row wrap"><button class="btn" type="submit">Return</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div></form></section>`
-  document.querySelector('#cancel').addEventListener('click',() => renderSuggestionsSection())
-  document.querySelector('#return-form').addEventListener('submit',async event=>{
-    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Returning...')
-    try{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:String(form.get('comment')).trim()}));toast('Suggestion returned.');await renderSuggestionsSection(true)}
-    catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+  confirmButton.addEventListener('click',async()=>{
+    const comment=reason.value.trim();if(!comment){reason.focus();return}
+    setBusy(confirmButton,true,decision==='reject'?'Rejecting...':'Returning...')
+    try{
+      if(decision==='reject'){unwrap(await supabase.rpc('reject_meal_suggestion',{requested_suggestion_id:s.id,rejection_comment:comment}));toast('Suggestion rejected.')}
+      else{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:comment}));toast('Suggestion returned.')}
+      await renderSuggestionsSection(true)
+    }catch(error){setBusy(confirmButton,false);toast(errorMessage(error),'error')}
   })
 }
 
@@ -734,7 +789,7 @@ function confirmCleanup(kind) {
     message.textContent = 'This permanently deletes every recycled meal. Historical planner selections using those meals and linked approved-suggestion records will also be deleted. This cannot be undone.'
   } else if (kind === 'suggestions') {
     title.textContent = 'Clear Suggestion Log?'
-    message.textContent = 'This permanently deletes all approved and withdrawn suggestions, including their comments and revision history. Submitted and returned suggestions are kept because they are still actionable. This cannot be undone.'
+    message.textContent = 'This permanently deletes all approved, rejected and withdrawn suggestions, including their comments and revision history. Submitted and returned suggestions are kept because they are still actionable. This cannot be undone.'
   } else {
     title.textContent = 'Clear Future Plans?'
     message.textContent = "This permanently deletes every breakfast, lunch and dinner selection after today's date. Today's plan and all past plans are kept. This cannot be undone."
