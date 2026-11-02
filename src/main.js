@@ -97,7 +97,18 @@ async function acceptSession(session) {
   try {
     await loadContext()
     renderShell()
-    await loadView()
+	await loadView()
+
+    state.suggestionAttentionLoaded = true
+	
+	loadSuggestionAttentionCount().catch(error => {
+	  state.suggestionAttentionLoaded = false
+
+	  console.error(
+	    'Could not load pending suggestion count at startup.',
+	    error
+	  )
+	})
   } catch (error) {
     renderFatal(error)
   }
@@ -165,7 +176,10 @@ function renderShell() {
     <main class="shell stack">
       <nav class="tabs" aria-label="Main navigation">
         <button class="tab" data-view="planner" type="button">Plan</button>
-        <button class="tab" data-view="catalog" type="button">Manage</button>
+        <button class="tab manage-tab" data-view="catalog" type="button" aria-label="Manage">
+          <span>Manage</span>
+          <span id="manage-notification-dot" class="notification-dot" aria-hidden="true" hidden></span>
+        </button>
       </nav>
       <section id="view" class="stack" aria-live="polite"></section>
       <footer class="account-footer">
@@ -182,7 +196,6 @@ function renderShell() {
     if (nextView === 'catalog' && state.view !== 'catalog') {
       state.catalogOpenSections.clear()
       state.suggestionsSectionLoaded = false
-      state.suggestionAttentionLoaded = false
     }
     state.view = nextView
     await loadView()
@@ -430,8 +443,19 @@ function updateSuggestionAttentionFromState() {
 }
 
 function updatePendingSuggestionButton() {
-  const button = document.querySelector('#pending-suggestion-review')
-  if (button) button.hidden = !state.suggestionsNeedAttention
+  const pending = state.suggestionsNeedAttention
+  const reviewButton = document.querySelector('#pending-suggestion-review')
+  const notificationDot = document.querySelector('#manage-notification-dot')
+  const manageTab = document.querySelector('[data-view="catalog"]')
+
+  if (reviewButton) reviewButton.hidden = !pending
+  if (notificationDot) notificationDot.hidden = !pending
+  if (manageTab) {
+    manageTab.setAttribute(
+      'aria-label',
+      pending ? 'Manage, suggestion review pending' : 'Manage'
+    )
+  }
 }
 
 async function loadSuggestionAttentionCount() {
