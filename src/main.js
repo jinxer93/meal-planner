@@ -23,7 +23,9 @@ const state = {
   comments: [],
   revisions: [],
   catalogOpenSections: new Set(),
-  suggestionsSectionLoaded: false
+  suggestionsSectionLoaded: false,
+  suggestionsNeedAttention: false,
+  suggestionAttentionLoaded: false
 }
 
 const categoryLabels = {
@@ -180,6 +182,7 @@ function renderShell() {
     if (nextView === 'catalog' && state.view !== 'catalog') {
       state.catalogOpenSections.clear()
       state.suggestionsSectionLoaded = false
+      state.suggestionAttentionLoaded = false
     }
     state.view = nextView
     await loadView()
@@ -413,11 +416,48 @@ async function saveSelection(event) {
   }
 }
 
+function suggestionNeedsAttention(suggestion) {
+  const isAdmin = state.membership.role === 'admin'
+  return isAdmin
+    ? suggestion.status === 'submitted'
+    : suggestion.suggested_by === state.user.id && suggestion.status === 'returned'
+}
+
+function updateSuggestionAttentionFromState() {
+  state.suggestionsNeedAttention = state.suggestions.some(suggestionNeedsAttention)
+  state.suggestionAttentionLoaded = true
+  updatePendingSuggestionButton()
+}
+
+function updatePendingSuggestionButton() {
+  const button = document.querySelector('#pending-suggestion-review')
+  if (button) button.hidden = !state.suggestionsNeedAttention
+}
+
+async function loadSuggestionAttentionCount() {
+  const isAdmin = state.membership.role === 'admin'
+  let query = supabase
+    .from('meal_suggestions')
+    .select('id', { count: 'exact', head: true })
+    .eq('household_id', state.household.id)
+
+  query = isAdmin
+    ? query.eq('status', 'submitted')
+    : query.eq('status', 'returned').eq('suggested_by', state.user.id)
+
+  const { count, error } = await query
+  if (error) throw error
+
+  state.suggestionsNeedAttention = (count || 0) > 0
+  state.suggestionAttentionLoaded = true
+  updatePendingSuggestionButton()
+}
+
 async function loadSuggestionData() {
   state.suggestions = unwrap(await supabase.from('meal_suggestions')
     .select('*').eq('household_id', state.household.id).order('updated_at', { ascending: false }))
   const ids = state.suggestions.map(x => x.id)
-  if (!ids.length) { state.comments=[]; state.revisions=[]; return }
+  if (!ids.length) { state.comments=[]; state.revisions=[]; updateSuggestionAttentionFromState(); return }
   const [commentsResult, revisionsResult] = await Promise.all([
     supabase.from('meal_suggestion_comments')
       .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('created_at'),
@@ -426,6 +466,7 @@ async function loadSuggestionData() {
   ])
   state.comments = unwrap(commentsResult)
   state.revisions = unwrap(revisionsResult)
+  updateSuggestionAttentionFromState()
 }
 
 async function renderSuggestionsSection(forceLoad = false) {
@@ -678,15 +719,48 @@ function showAdminReview(s) {
 async function renderCatalog() {
   await loadMeals()
   const isAdmin = state.membership.role === 'admin'
-
   document.querySelector('#view').innerHTML = `
     ${categories.map(category => renderCatalogDisclosure(category, titleCase(category), renderMealCategory(category, isAdmin))).join('')}
-    ${renderCatalogDisclosure('suggestions', 'Add Meals', '')}`
+    ${renderCatalogDisclosure('suggestions', 'Add Meals', '')}
+    <button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention ? '' : 'hidden'}>Review Suggestions</button>`
 
   document.querySelectorAll('[data-catalog-toggle]').forEach(button => button.addEventListener('click', toggleCatalogDisclosure))
+  document.querySelector('#pending-suggestion-review')?.addEventListener('click', openPendingSuggestions)
   document.querySelectorAll('[data-recycle]').forEach(button => button.addEventListener('click', toggleRecycle))
   document.querySelectorAll('[data-rename]').forEach(button => button.addEventListener('click', renameMeal))
+
   if (state.catalogOpenSections.has('suggestions')) await renderSuggestionsSection()
+
+  if (!state.suggestionAttentionLoaded) {
+    try {
+      await loadSuggestionAttentionCount()
+    } catch (error) {
+      console.error('Could not load pending suggestion count.', error)
+    }
+  } else {
+    updatePendingSuggestionButton()
+  }
+}
+
+async function openPendingSuggestions() {
+  const toggle = document.querySelector('[data-catalog-toggle="suggestions"]')
+  const content = document.querySelector('#suggestions-section-content')
+  if (!toggle || !content) return
+
+  state.catalogOpenSections.add('suggestions')
+  toggle.setAttribute('aria-expanded', 'true')
+  content.hidden = false
+
+  if (!state.suggestionsSectionLoaded) {
+    await renderSuggestionsSection()
+  }
+
+  requestAnimationFrame(() => {
+    document.querySelector('#suggestion-history')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    })
+  })
 }
 
 function renderCatalogDisclosure(key, label, content) {
