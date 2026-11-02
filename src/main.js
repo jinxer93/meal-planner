@@ -588,7 +588,19 @@ async function suggestionAction(event) {
   }
 }
 
+function restoreSuggestionPosition(suggestionId, action, previousTop) {
+  requestAnimationFrame(() => {
+    const article = document.querySelector(`[data-suggestion="${suggestionId}"]`)
+    if (!article) return
+
+    const currentTop = article.getBoundingClientRect().top
+    window.scrollBy({ top: currentTop - previousTop, left: 0, behavior: 'auto' })
+    article.querySelector(`[data-action="${action}"]`)?.focus({ preventScroll: true })
+  })
+}
+
 function showSuggestionEdit(s) {
+  const returnTop = document.querySelector(`[data-suggestion="${s.id}"]`)?.getBoundingClientRect().top ?? 0
   const returned=s.status==='returned'
   document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>${returned?'Revise and resubmit':'Edit draft'}</h2>
     <form id="edit-suggestion" class="stack">
@@ -597,7 +609,10 @@ function showSuggestionEdit(s) {
       ${returned?'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>':''}
       <div class="row wrap"><button class="btn" type="submit">${returned?'Resubmit':'Save draft'}</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
     </form></section>`
-  document.querySelector('#cancel').addEventListener('click',() => renderSuggestionsSection())
+  document.querySelector('#cancel').addEventListener('click', async () => {
+    await renderSuggestionsSection()
+    restoreSuggestionPosition(s.id, 'edit', returnTop)
+  })
   document.querySelector('#edit-suggestion').addEventListener('submit',async event=>{
     event.preventDefault(); const form=new FormData(event.currentTarget); const button=event.submitter; setBusy(button,true,'Saving...')
     try {
@@ -610,6 +625,7 @@ function showSuggestionEdit(s) {
 }
 
 function showAdminReview(s) {
+  const returnTop = document.querySelector(`[data-suggestion="${s.id}"]`)?.getBoundingClientRect().top ?? 0
   const container = document.querySelector('#suggestions-section-content')
   container.innerHTML = `<section class="card stack"><h3>Review</h3>
     <div class="list-item stack">
@@ -632,7 +648,10 @@ function showAdminReview(s) {
     </form></section>`
   const form=container.querySelector('#review-form'), panel=container.querySelector('#decision-panel'), reason=container.querySelector('#decision-reason'), confirmButton=container.querySelector('#confirm-decision')
   let decision=null
-  container.querySelector('#cancel-review').addEventListener('click',()=>renderSuggestionsSection())
+  container.querySelector('#cancel-review').addEventListener('click', async () => {
+    await renderSuggestionsSection()
+    restoreSuggestionPosition(s.id, 'review', returnTop)
+  })
   container.querySelector('#cancel-decision').addEventListener('click',()=>{decision=null;panel.hidden=true;reason.value=''})
   container.querySelectorAll('[data-decision]').forEach(button=>button.addEventListener('click',()=>{
     decision=button.dataset.decision;panel.hidden=false
