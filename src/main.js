@@ -78,40 +78,41 @@ function init() {
 
 async function acceptSession(session) {
   const nextUserId = session?.user?.id || null
-
-  if (
-    nextUserId &&
-    nextUserId === state.loadedUserId &&
-    state.household
-  ) {
-    return
-  }
-
+  if (nextUserId && nextUserId === state.loadedUserId && state.household) return
   state.loadedUserId = nextUserId
   state.session = session
   state.user = session?.user || null
-  if (!session) {
-    renderLogin()
-    return
-  }
+  if (!session) { renderLogin(); return }
+
   try {
-    await loadContext()
+    const bootstrap = unwrap(await supabase.rpc('get_meal_planner_bootstrap', {
+      requested_start_date: state.startDate,
+      requested_days: 4
+    }))
+    applyBootstrap(bootstrap)
     renderShell()
-	await loadView()
-
-    state.suggestionAttentionLoaded = true
-	
-	loadSuggestionAttentionCount().catch(error => {
-	  state.suggestionAttentionLoaded = false
-
-	  console.error(
-	    'Could not load pending suggestion count at startup.',
-	    error
-	  )
-	})
+    await loadView()
+    updatePendingSuggestionButton()
   } catch (error) {
     renderFatal(error)
   }
+}
+
+function applyBootstrap(data) {
+  state.household = data.household
+  state.membership = data.membership
+  state.members = data.members || []
+  state.meals = data.meals || []
+  state.mealsLoaded = true
+  state.selections = data.selections || []
+  state.suggestionsNeedAttention = Boolean(data.suggestions_need_attention)
+  state.suggestionAttentionLoaded = true
+  state.startDate = data.window?.start_date || state.startDate
+  state.plannerDayCount = data.window?.days || 4
+  state.plannerCache.set(
+    plannerCacheKey(state.startDate, state.plannerDayCount),
+    { selections: state.selections, availableRows: data.available_meals || [] }
+  )
 }
 
 async function loadContext() {
@@ -227,16 +228,56 @@ function updateFooterAction() {
 async function showMorePlannerDays(event) {
   const button = event.currentTarget
   const previousCount = state.plannerDayCount
+  const extensionStart = addDays(state.startDate, previousCount)
   setBusy(button, true, 'Loading...')
-  state.plannerDayCount = 8
   try {
-    await renderPlanner()
+    const extension = unwrap(await supabase.rpc('get_meal_planner_range', {
+      requested_household_id: state.household.id,
+      requested_start_date: extensionStart,
+      requested_days: 4
+    }))
+    const base = state.plannerCache.get(plannerCacheKey(state.startDate, previousCount)) || {
+      selections: state.selections,
+      availableRows: []
+    }
+    const selections = mergeSelections(base.selections, extension.selections || [])
+    const availableRows = mergeAvailability(base.availableRows, extension.available_meals || [])
+    state.plannerDayCount = previousCount + 4
+    state.selections = selections
+    state.plannerCache.set(
+      plannerCacheKey(state.startDate, state.plannerDayCount),
+      { selections, availableRows }
+    )
+    renderPlannerStructure(daysFrom(state.startDate, state.plannerDayCount))
+    populatePlannerOptions(availableRows)
     updateFooterAction()
   } catch (error) {
     state.plannerDayCount = previousCount
     setBusy(button, false)
     toast(errorMessage(error), 'error')
   }
+}
+
+function mergeSelections(currentRows, addedRows) {
+  const merged = new Map()
+  for (const row of [...currentRows, ...addedRows]) {
+    merged.set(`${row.household_id}:${row.service_date}:${row.category}`, row)
+  }
+  return [...merged.values()].sort((left, right) =>
+    left.service_date.localeCompare(right.service_date) || left.category.localeCompare(right.category)
+  )
+}
+
+function mergeAvailability(currentRows, addedRows) {
+  const merged = new Map()
+  for (const row of [...currentRows, ...addedRows]) {
+    merged.set(`${row.service_date}:${row.category}:${row.meal_id}`, row)
+  }
+  return [...merged.values()].sort((left, right) =>
+    left.service_date.localeCompare(right.service_date) ||
+    left.category.localeCompare(right.category) ||
+    left.meal_name.localeCompare(right.meal_name)
+  )
 }
 
 async function loadView() {
@@ -278,38 +319,20 @@ async function renderPlanner() {
   const days = daysFrom(state.startDate, state.plannerDayCount)
   const cacheKey = plannerCacheKey(state.startDate, state.plannerDayCount)
   const cached = state.plannerCache.get(cacheKey)
-
-  await loadMeals()
-
   if (cached) {
     state.selections = cached.selections
     renderPlannerStructure(days)
     populatePlannerOptions(cached.availableRows)
     return
   }
-
-  const [selectionsResult, availabilityResult] = await Promise.all([
-    supabase
-      .from('meal_selections')
-      .select('household_id,service_date,category,meal_id,updated_at,updated_by')
-      .eq('household_id', state.household.id)
-      .gte('service_date', days[0])
-      .lte('service_date', days[days.length - 1])
-      .order('service_date'),
-    supabase.rpc('available_meals_for_range', {
-      requested_household_id: state.household.id,
-      requested_start_date: days[0],
-      requested_days: state.plannerDayCount
-    })
-  ])
-
-  state.selections = unwrap(selectionsResult)
-  const availableRows = unwrap(availabilityResult)
-  state.plannerCache.set(cacheKey, {
-    selections: state.selections,
-    availableRows
-  })
-
+  const range = unwrap(await supabase.rpc('get_meal_planner_range', {
+    requested_household_id: state.household.id,
+    requested_start_date: days[0],
+    requested_days: state.plannerDayCount
+  }))
+  state.selections = range.selections || []
+  const availableRows = range.available_meals || []
+  state.plannerCache.set(cacheKey, { selections: state.selections, availableRows })
   renderPlannerStructure(days)
   populatePlannerOptions(availableRows)
 }
