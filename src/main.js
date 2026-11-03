@@ -707,7 +707,7 @@ function showAdminReview(s) {
         <button id="cancel-review" class="btn ghost" type="button">Cancel</button>
       </div>
       <div id="decision-panel" class="stack" hidden>
-        <label><span id="decision-label">Reason</span><textarea id="decision-reason" maxlength="128" rows="3" required></textarea></label>
+        <label><span id="decision-label">Reason</span><textarea id="decision-reason" maxlength="128" rows="3"></textarea></label>
         <div class="row wrap"><button id="confirm-decision" class="btn" type="button"></button><button id="cancel-decision" class="btn ghost" type="button">Cancel</button></div>
       </div>
     </form></section>`
