@@ -24,6 +24,7 @@ const state = {
   revisions: [],
   catalogOpenSections: new Set(),
   suggestionsSectionLoaded: false,
+  suggestionLoadPromise: null,
   suggestionsNeedAttention: false,
   suggestionAttentionLoaded: false
 }
@@ -500,6 +501,37 @@ async function loadSuggestionAttentionCount() {
   updatePendingSuggestionButton()
 }
 
+function ensureSuggestionData(force = false) {
+  if (state.suggestionsSectionLoaded && !force) {
+    return Promise.resolve()
+  }
+
+  if (state.suggestionLoadPromise && !force) {
+    return state.suggestionLoadPromise
+  }
+
+  const loadPromise = loadSuggestionData()
+    .then(() => {
+      state.suggestionsSectionLoaded = true
+    })
+    .finally(() => {
+      if (state.suggestionLoadPromise === loadPromise) {
+        state.suggestionLoadPromise = null
+      }
+    })
+
+  state.suggestionLoadPromise = loadPromise
+  return loadPromise
+}
+
+function startSuggestionPreload() {
+  requestAnimationFrame(() => {
+    void ensureSuggestionData().catch(error => {
+      console.error('Could not preload suggestions.', error)
+    })
+  })
+}
+
 async function loadSuggestionData() {
   state.suggestions = unwrap(await supabase.from('meal_suggestions')
     .select('*').eq('household_id', state.household.id).order('updated_at', { ascending: false }))
@@ -549,8 +581,7 @@ async function renderSuggestionsSection(forceLoad = false) {
   if (forceLoad || !state.suggestionsSectionLoaded) {
     const history = container.querySelector('#suggestion-history')
     history.setAttribute('aria-busy', 'true')
-    await loadSuggestionData()
-    state.suggestionsSectionLoaded = true
+    await ensureSuggestionData(forceLoad)
   }
 
   renderSuggestionHistory()
@@ -776,7 +807,11 @@ async function renderCatalog() {
   document.querySelectorAll('[data-recycle]').forEach(button => button.addEventListener('click', toggleRecycle))
   document.querySelectorAll('[data-rename]').forEach(button => button.addEventListener('click', renameMeal))
 
-  if (state.catalogOpenSections.has('suggestions')) await renderSuggestionsSection()
+  if (state.catalogOpenSections.has('suggestions')) {
+    await renderSuggestionsSection()
+  } else {
+    startSuggestionPreload()
+  }
 
   if (!state.suggestionAttentionLoaded) {
     try {
@@ -798,9 +833,7 @@ async function openPendingSuggestions() {
   toggle.setAttribute('aria-expanded', 'true')
   content.hidden = false
 
-  if (!state.suggestionsSectionLoaded) {
-    await renderSuggestionsSection()
-  }
+  await renderSuggestionsSection()
 
   requestAnimationFrame(() => {
     document.querySelector('#suggestion-history')?.scrollIntoView({
@@ -837,7 +870,7 @@ async function toggleCatalogDisclosure(event) {
   button.setAttribute('aria-expanded', String(opening))
   content.hidden = !opening
 
-  if (opening && key === 'suggestions' && !state.suggestionsSectionLoaded) {
+  if (opening && key === 'suggestions') {
     button.disabled = true
     try {
       await renderSuggestionsSection()
