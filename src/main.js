@@ -598,7 +598,7 @@ function renderSuggestionHistory() {
 
   history.innerHTML = `
     <div><h3>${isAdmin ? 'Review Suggestions' : 'My Suggestions'}</h3></div>
-    <div class="list">${visible.length ? visible.map(renderSuggestion).join('') : '<div class="empty">No suggestions yet.</div>'}</div>`
+    <div class="list">${visible.length ? visible.map(renderSuggestion).join('') : '<div class="empty">No pending suggestions.</div>'}</div>`
   history.removeAttribute('aria-busy')
   history.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', suggestionAction))
 }
@@ -852,10 +852,20 @@ function renderCatalogDisclosure(key, label, content) {
 }
 
 function renderMealCategory(category, isAdmin) {
-  const meals = state.meals.filter(meal => meal.category === category)
+  const meals = state.meals
+    .filter(meal => meal.category === category)
+    .sort((left, right) => {
+      if (left.is_active !== right.is_active) {
+        return left.is_active ? -1 : 1
+      }
+
+      return left.name.localeCompare(right.name, undefined, {
+        sensitivity: 'base'
+      })
+    })
   return `<div class="list">
-    ${meals.map(meal => `<div class="list-item row space"><div><strong>${escapeHtml(meal.name)}</strong><br><span class="muted">${meal.is_active ? 'Active' : 'Recycled'}</span></div>
-      ${isAdmin ? `<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn ${meal.is_active ? 'danger' : 'secondary'} small" data-recycle="${meal.id}">${meal.is_active ? 'Delete' : 'Restore'}</button></div>` : ''}</div>`).join('') || '<div class="empty">No meals saved.</div>'}
+    ${meals.map(meal => `<div class="list-item row space"><div><strong>${escapeHtml(meal.name)}</strong><br><span class="muted">${meal.is_active ? 'Active' : 'Inactive'}</span></div>
+      ${isAdmin ? `<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn ${meal.is_active ? 'caution' : 'secondary'} small" data-recycle="${meal.id}">${meal.is_active ? 'Delete' : 'Restore'}</button></div>` : ''}</div>`).join('') || '<div class="empty">No meals saved.</div>'}
   </div>`
 }
 
