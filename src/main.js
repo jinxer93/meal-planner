@@ -53,6 +53,31 @@ function memberDisplayName(userId) {
   return state.members.find(member => member.user_id === userId)?.display_name || 'Undefined'
 }
 
+function themeStorageKey() {
+  return state.user ? `mealPlannerTheme:${state.user.id}` : null
+}
+
+function savedTheme() {
+  const key = themeStorageKey()
+  if (!key) return 'system'
+  const theme = localStorage.getItem(key)
+  return ['system', 'light', 'dark'].includes(theme) ? theme : 'system'
+}
+
+function applyTheme(theme) {
+  const selectedTheme = ['system', 'light', 'dark'].includes(theme) ? theme : 'system'
+  if (selectedTheme === 'system') document.documentElement.removeAttribute('data-theme')
+  else document.documentElement.dataset.theme = selectedTheme
+}
+
+function saveTheme(theme) {
+  const key = themeStorageKey()
+  if (!key) return
+  const selectedTheme = ['system', 'light', 'dark'].includes(theme) ? theme : 'system'
+  localStorage.setItem(key, selectedTheme)
+  applyTheme(selectedTheme)
+}
+
 function plannerCacheKey(startDate, dayCount) {
   return `${state.household.id}:${startDate}:${dayCount}`
 }
@@ -83,7 +108,12 @@ async function acceptSession(session) {
   state.loadedUserId = nextUserId
   state.session = session
   state.user = session?.user || null
-  if (!session) { renderLogin(); return }
+  if (!session) {
+    applyTheme('system')
+    renderLogin()
+    return
+  }
+  applyTheme(savedTheme())
 
   try {
     const bootstrap = unwrap(await supabase.rpc('get_meal_planner_bootstrap', {
@@ -917,7 +947,16 @@ async function renameMeal(event){
 
 async function renderHousehold(){
   const isAdmin = state.membership.role === 'admin'
+  const theme = savedTheme()
   document.querySelector('#view').innerHTML=`
+    <section class="card stack">
+      <h2>Theme</h2>
+      <select id="theme-select" aria-label="Theme">
+        <option value="system" ${theme === 'system' ? 'selected' : ''}>System</option>
+        <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option>
+        <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
+      </select>
+    </section>
     ${isAdmin ? `<section class="card stack">
       <div><h2>Clean up</h2><p class="muted">Permanent admin-only housekeeping. Each action asks for confirmation.</p></div>
       <div class="cleanup-action">
@@ -952,6 +991,9 @@ async function renderHousehold(){
       </form>
     </dialog>`
 
+  document.querySelector('#theme-select').addEventListener('change', event => {
+    saveTheme(event.currentTarget.value)
+  })
   document.querySelector('#household-sign-out').addEventListener('click', () => supabase.auth.signOut())
 
   if (isAdmin) {
