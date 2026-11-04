@@ -457,7 +457,9 @@ async function saveSelection(event) {
   const select = event.currentTarget
   const { date, category } = select.dataset
   const previous = currentSelection(date, category)?.meal_id || ''
+  let result = null
   select.disabled = true
+
   try {
     if (!select.value) {
       unwrap(await supabase.rpc('clear_meal_selection', {
@@ -466,20 +468,37 @@ async function saveSelection(event) {
         requested_category: category
       }))
     } else {
-      unwrap(await supabase.rpc('set_meal_selection', {
+      result = unwrap(await supabase.rpc('set_meal_selection', {
         requested_household_id: state.household.id,
         requested_service_date: date,
         requested_category: category,
         requested_meal_id: select.value
       }))
     }
+
+    const clearedCount = result?.cleared_dates?.length || 0
     clearPlannerCache()
-    toast(`${titleCase(category)} saved.`)
+
+    if (clearedCount === 1) {
+      toast(`${titleCase(category)} saved. One conflicting future selection was cleared.`)
+    } else if (clearedCount > 1) {
+      toast(`${titleCase(category)} saved. ${clearedCount} conflicting future selections were cleared.`)
+    } else {
+      toast(`${titleCase(category)} saved.`)
+    }
+
     await renderPlanner()
   } catch (error) {
     select.value = previous
     select.disabled = false
+    clearPlannerCache()
     toast(errorMessage(error), 'error')
+
+    try {
+      await renderPlanner()
+    } catch (refreshError) {
+      toast(errorMessage(refreshError), 'error')
+    }
   }
 }
 

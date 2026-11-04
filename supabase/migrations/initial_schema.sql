@@ -404,14 +404,36 @@ create or replace function public.set_meal_selection(
   requested_category public.meal_category,
   requested_meal_id uuid
 )
-returns void
+returns jsonb
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  household_gap integer;
+  cleared_dates jsonb := '[]'::jsonb;
 begin
   if not public.is_household_member(requested_household_id) then
     raise exception 'Household membership required';
+  end if;
+  if requested_service_date is null then
+    raise exception 'Service date is required';
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(
+      'meal-plan:' || requested_household_id::text,
+      0
+    )
+  );
+
+  select h.gap
+  into household_gap
+  from public.households h
+  where h.id = requested_household_id;
+
+  if household_gap is null then
+    raise exception 'Household not found';
   end if;
 
   if not exists (
@@ -423,6 +445,40 @@ begin
       and m.is_active = true
   ) then
     raise exception 'Meal is unavailable or belongs to another household/category';
+  end if;
+
+  if household_gap > 0 and exists (
+    select 1
+    from public.meal_selections previous_selection
+    where previous_selection.household_id = requested_household_id
+      and previous_selection.category = requested_category
+      and previous_selection.meal_id = requested_meal_id
+      and previous_selection.service_date
+        between requested_service_date - household_gap
+            and requested_service_date - 1
+  ) then
+    raise exception
+      'This meal was planned within the previous % days',
+      household_gap;
+  end if;
+
+  if household_gap > 0 then
+    with deleted_future as (
+      delete from public.meal_selections future_selection
+      where future_selection.household_id = requested_household_id
+        and future_selection.category = requested_category
+        and future_selection.meal_id = requested_meal_id
+        and future_selection.service_date
+          between requested_service_date + 1
+              and requested_service_date + household_gap
+      returning future_selection.service_date
+    )
+    select coalesce(
+      jsonb_agg(deleted_future.service_date order by deleted_future.service_date),
+      '[]'::jsonb
+    )
+    into cleared_dates
+    from deleted_future;
   end if;
 
   insert into public.meal_selections (
@@ -437,9 +493,13 @@ begin
     meal_id = excluded.meal_id,
     updated_by = (select auth.uid()),
     updated_at = now();
+
+  return jsonb_build_object(
+    'saved_date', requested_service_date,
+    'cleared_dates', cleared_dates
+  );
 end;
 $$;
-
 create or replace function public.clear_meal_selection(
   requested_household_id uuid,
   requested_service_date date,
@@ -1028,6 +1088,13 @@ begin
   if requested_gap is null or requested_gap < 0 or requested_gap > 13 then
     raise exception 'Meal repeat rule must be between 0 and 13 days';
   end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(
+      'meal-plan:' || requested_household_id::text,
+      0
+    )
+  );
 
   update public.households
   set gap = requested_gap
