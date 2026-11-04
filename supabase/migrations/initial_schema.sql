@@ -36,6 +36,9 @@ create table public.households (
   max_members smallint not null default 2
     constraint households_max_members_check
     check (max_members between 1 and 50),
+  gap smallint not null default 6
+    constraint households_gap_check
+    check (gap between 0 and 13),
   created_at timestamptz not null default now()
 );
 
@@ -319,7 +322,7 @@ revoke all on function public.set_updated_at() from public;
 -- ============================================================
 
 -- Advisory availability filter: the same category's meals selected during
--- the preceding six days are omitted. This rule is not enforced on writes.
+-- the household-configured preceding gap are omitted. This rule is not enforced on writes.
 create or replace function public.available_meals(
   requested_household_id uuid,
   requested_category public.meal_category,
@@ -336,13 +339,23 @@ stable
 security invoker
 set search_path = ''
 as $$
+declare
+  household_gap integer;
 begin
   if requested_date is null then
     raise exception 'Requested date is required';
   end if;
-
   if not public.is_household_member(requested_household_id) then
     raise exception 'Household membership required';
+  end if;
+
+  select h.gap
+  into household_gap
+  from public.households h
+  where h.id = requested_household_id;
+
+  if household_gap is null then
+    raise exception 'Household not found';
   end if;
 
   return query
@@ -363,14 +376,15 @@ begin
     and m.category = requested_category
     and m.is_active = true
     and (
-      not exists (
+      household_gap = 0
+      or not exists (
         select 1
         from public.meal_selections previous_selection
         where previous_selection.household_id = requested_household_id
           and previous_selection.category = requested_category
           and previous_selection.meal_id = m.id
           and previous_selection.service_date
-              between requested_date - 6 and requested_date - 1
+              between requested_date - household_gap and requested_date - 1
       )
       or exists (
         select 1
@@ -384,7 +398,6 @@ begin
   order by lower(m.name), m.name;
 end;
 $$;
-
 create or replace function public.set_meal_selection(
   requested_household_id uuid,
   requested_service_date date,
@@ -466,17 +479,26 @@ stable
 security invoker
 set search_path = ''
 as $$
+declare
+  household_gap integer;
 begin
   if requested_start_date is null then
     raise exception 'Requested start date is required';
   end if;
-
   if requested_days is null or requested_days < 1 or requested_days > 31 then
     raise exception 'Requested days must be between 1 and 31';
   end if;
-
   if not public.is_household_member(requested_household_id) then
     raise exception 'Household membership required';
+  end if;
+
+  select h.gap
+  into household_gap
+  from public.households h
+  where h.id = requested_household_id;
+
+  if household_gap is null then
+    raise exception 'Household not found';
   end if;
 
   return query
@@ -515,14 +537,15 @@ begin
    and m.category = requested_slots.category
    and m.is_active = true
   where
-    not exists (
+    household_gap = 0
+    or not exists (
       select 1
       from public.meal_selections previous_selection
       where previous_selection.household_id = requested_household_id
         and previous_selection.category = requested_slots.category
         and previous_selection.meal_id = m.id
         and previous_selection.service_date
-          between requested_slots.service_date - 6
+          between requested_slots.service_date - household_gap
               and requested_slots.service_date - 1
     )
     or exists (
@@ -540,8 +563,6 @@ begin
     m.name;
 end;
 $$;
-
-
 create or replace function public.get_meal_planner_range(
   requested_household_id uuid,
   requested_start_date date,
@@ -617,7 +638,7 @@ begin
   order by hm.joined_at limit 1;
   if membership_record.user_id is null then raise exception 'Household membership required'; end if;
 
-  select jsonb_build_object('id', h.id, 'name', h.name, 'created_at', h.created_at)
+  select jsonb_build_object('id', h.id, 'name', h.name, 'gap', h.gap, 'created_at', h.created_at)
   into household_json from public.households h where h.id = membership_record.household_id;
   if household_json is null then raise exception 'Household not found'; end if;
 
@@ -991,6 +1012,32 @@ $$;
 -- CATALOG AND CLEANUP RPCS
 -- ============================================================
 
+create or replace function public.set_household_gap(
+  requested_household_id uuid,
+  requested_gap integer
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_household_admin(requested_household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if requested_gap is null or requested_gap < 0 or requested_gap > 13 then
+    raise exception 'Meal repeat rule must be between 0 and 13 days';
+  end if;
+
+  update public.households
+  set gap = requested_gap
+  where id = requested_household_id;
+
+  if not found then
+    raise exception 'Household not found';
+  end if;
+end;
+$$;
 create or replace function public.recycle_meal(requested_meal_id uuid)
 returns void
 language plpgsql
@@ -1160,6 +1207,7 @@ revoke all on function public.resubmit_meal_suggestion(uuid, text, public.meal_c
 revoke all on function public.approve_meal_suggestion(uuid, text, public.meal_category) from public;
 revoke all on function public.reject_meal_suggestion(uuid, text) from public;
 revoke all on function public.withdraw_meal_suggestion(uuid) from public;
+revoke all on function public.set_household_gap(uuid, integer) from public;
 revoke all on function public.recycle_meal(uuid) from public;
 revoke all on function public.restore_meal(uuid) from public;
 revoke all on function public.clear_recycle_bin(uuid) from public;
@@ -1178,6 +1226,7 @@ grant execute on function public.resubmit_meal_suggestion(uuid, text, public.mea
 grant execute on function public.approve_meal_suggestion(uuid, text, public.meal_category) to authenticated;
 grant execute on function public.reject_meal_suggestion(uuid, text) to authenticated;
 grant execute on function public.withdraw_meal_suggestion(uuid) to authenticated;
+grant execute on function public.set_household_gap(uuid, integer) to authenticated;
 grant execute on function public.recycle_meal(uuid) to authenticated;
 grant execute on function public.restore_meal(uuid) to authenticated;
 grant execute on function public.clear_recycle_bin(uuid) to authenticated;

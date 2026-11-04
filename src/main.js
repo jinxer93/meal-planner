@@ -79,7 +79,7 @@ function saveTheme(theme) {
 }
 
 function plannerCacheKey(startDate, dayCount) {
-  return `${state.household.id}:${startDate}:${dayCount}`
+  return `${state.household.id}:${startDate}:${dayCount}:${state.household.gap}`
 }
 
 function clearPlannerCache() {
@@ -158,7 +158,7 @@ async function loadContext() {
 
   const households = unwrap(await supabase
     .from('households')
-    .select('id,name,created_at')
+    .select('id,name,gap,created_at')
     .eq('id', state.membership.household_id)
     .limit(1))
 
@@ -945,6 +945,29 @@ async function renameMeal(event){
   catch(error){toast(errorMessage(error),'error')}
 }
 
+async function saveMealGap(event) {
+  const select = event.currentTarget
+  const previousGap = state.household.gap
+  const gap = Number.parseInt(select.value, 10)
+  select.disabled = true
+
+  try {
+    unwrap(await supabase.rpc('set_household_gap', {
+      requested_household_id: state.household.id,
+      requested_gap: gap
+    }))
+    state.household.gap = gap
+    state.plannerDayCount = 4
+    clearPlannerCache()
+    toast('Meal repeat rule updated.')
+  } catch (error) {
+    select.value = String(previousGap)
+    toast(errorMessage(error), 'error')
+  } finally {
+    select.disabled = false
+  }
+}
+
 async function renderHousehold(){
   const isAdmin = state.membership.role === 'admin'
   const theme = savedTheme()
@@ -957,8 +980,24 @@ async function renderHousehold(){
         <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
       </select>
     </section>
+    <section class="card stack">
+      <div>
+        <h2>Meal Repeat Rule</h2>
+        <p class="muted">${isAdmin
+          ? 'Minimum number of days before the same meal is permitted again:'
+          : `Meals can be repeated after ${state.household.gap} days.`}</p>
+      </div>
+      ${isAdmin ? `<select id="meal-gap-select" aria-label="Meal repeat rule">
+        ${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.gap ? 'selected' : ''}>${gap}</option>`).join('')}
+      </select>` : ''}
+    </section>
     ${isAdmin ? `<section class="card stack">
-      <div><h2>Clean up</h2><p class="muted">Permanent admin-only housekeeping. Each action asks for confirmation.</p></div>
+      <div><h2>Housekeeping</h2></div>
+      <div class="cleanup-action">
+        <div><strong>Future plans</strong><p class="muted">Permanently remove all future meal selections. Today's plan is kept.</p></div>
+        <button id="clear-plans" class="btn ghost" type="button">Clear Plans</button>
+      </div>
+      <hr>
       <div class="cleanup-action">
         <div><strong>Recycle bin</strong><p class="muted">Permanently remove every deleted meal along with linked historical records.</p></div>
         <button id="clear-recycle" class="btn ghost" type="button">Clear Recycle Bin</button>
@@ -968,14 +1007,9 @@ async function renderHousehold(){
         <div><strong>Suggestion log</strong><p class="muted">Permanently remove all approved and withdrawn suggestions from history.</p></div>
         <button id="clear-suggestions" class="btn ghost" type="button">Clear Suggestion Log</button>
       </div>
-      <hr>
-      <div class="cleanup-action">
-        <div><strong>Future plans</strong><p class="muted">Permanently remove all future meal selections. Today's plan is kept.</p></div>
-        <button id="clear-plans" class="btn ghost" type="button">Clear Plans</button>
-      </div>
     </section>` : ''}
-    <section class="card stack"><h2>Household</h2>
-      <div><strong>${escapeHtml(state.household.name)}</strong><div class="muted">${state.members.length} members</div></div>
+    <section class="card stack"><h2>${escapeHtml(state.household.name)}</h2>
+      <div><strong>${state.members.length} members</strong></div>
       <div class="list">${state.members.map(m=>`<div class="list-item row space"><span>${escapeHtml(m.display_name)}</span><span class="badge">${escapeHtml(m.role)}</span></div>`).join('')}</div>
       <div class="notice">For this initial release, account management is handled exclusively through the backend.</div>
       <button id="household-sign-out" class="btn ghost" type="button">Sign out</button>
@@ -997,6 +1031,7 @@ async function renderHousehold(){
   document.querySelector('#household-sign-out').addEventListener('click', () => supabase.auth.signOut())
 
   if (isAdmin) {
+    document.querySelector('#meal-gap-select').addEventListener('change', saveMealGap)
     document.querySelector('#clear-recycle').addEventListener('click', () => confirmCleanup('recycle'))
     document.querySelector('#clear-suggestions').addEventListener('click', () => confirmCleanup('suggestions'))
     document.querySelector('#clear-plans').addEventListener('click', () => confirmCleanup('plans'))
