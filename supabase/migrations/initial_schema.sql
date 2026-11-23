@@ -23,6 +23,8 @@ create type public.meal_suggestion_change_kind as enum (
   'member_resubmit',
   'admin_edit_approve'
 );
+create type public.recipe_suggestion_status as enum ('submitted','returned','rejected','approved','withdrawn');
+create type public.recipe_suggestion_change_kind as enum ('member_submit','member_resubmit','admin_edit_approve');
 
 -- ============================================================
 -- TABLES
@@ -210,6 +212,83 @@ create table public.meal_suggestion_comments (
 create index meal_suggestion_comments_thread_idx
   on public.meal_suggestion_comments(household_id, suggestion_id, created_at);
 
+
+create table public.recipes (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  name text not null check (length(trim(name)) between 1 and 64),
+  ingredients text not null check (length(trim(ingredients)) between 1 and 4000),
+  method text not null check (length(trim(method)) between 1 and 8000),
+  notes text check (notes is null or length(trim(notes)) between 1 and 2000),
+  is_active boolean not null default true,
+  recycled_at timestamptz,
+  recycled_by uuid references auth.users(id),
+  created_by uuid not null references auth.users(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (household_id, id),
+  constraint recipes_recycle_state_check
+    check (
+      (is_active and recycled_at is null and recycled_by is null)
+      or
+      (not is_active and recycled_at is not null and recycled_by is not null)
+    )
+);
+create unique index recipes_household_name_ci_unique on public.recipes(household_id, lower(trim(name)));
+create index recipes_household_active_idx on public.recipes(household_id, is_active);
+
+create table public.recipe_suggestions (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  suggested_by uuid not null references auth.users(id) on delete cascade,
+  name text not null check (length(trim(name)) between 1 and 64),
+  ingredients text not null check (length(trim(ingredients)) between 1 and 4000),
+  method text not null check (length(trim(method)) between 1 and 8000),
+  notes text check (notes is null or length(trim(notes)) between 1 and 2000),
+  status public.recipe_suggestion_status not null default 'submitted',
+  revision integer not null default 1 check (revision > 0),
+  submitted_at timestamptz not null default now(),
+  reviewed_by uuid references auth.users(id),
+  reviewed_at timestamptz,
+  approved_recipe_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (household_id, id),
+  foreign key (household_id, approved_recipe_id) references public.recipes(household_id,id) on delete restrict,
+  check ((status in ('returned','rejected','approved') and reviewed_by is not null and reviewed_at is not null) or status in ('submitted','withdrawn')),
+  check ((status='approved' and approved_recipe_id is not null) or (status<>'approved' and approved_recipe_id is null))
+);
+create index recipe_suggestions_household_status_idx on public.recipe_suggestions(household_id,status);
+create index recipe_suggestions_submitter_idx on public.recipe_suggestions(suggested_by);
+
+create table public.recipe_suggestion_revisions (
+  id bigint generated always as identity primary key,
+  household_id uuid not null,
+  suggestion_id uuid not null,
+  revision integer not null check (revision>0),
+  name text not null,
+  ingredients text not null,
+  method text not null,
+  notes text,
+  changed_by uuid not null references auth.users(id),
+  change_kind public.recipe_suggestion_change_kind not null,
+  created_at timestamptz not null default now(),
+  foreign key (household_id,suggestion_id) references public.recipe_suggestions(household_id,id) on delete cascade,
+  unique(suggestion_id,revision)
+);
+create index recipe_suggestion_revisions_thread_idx on public.recipe_suggestion_revisions(household_id,suggestion_id,revision);
+
+create table public.recipe_suggestion_comments (
+  id bigint generated always as identity primary key,
+  household_id uuid not null,
+  suggestion_id uuid not null,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (length(trim(body)) between 1 and 128),
+  created_at timestamptz not null default now(),
+  foreign key (household_id,suggestion_id) references public.recipe_suggestions(household_id,id) on delete cascade
+);
+create index recipe_suggestion_comments_thread_idx on public.recipe_suggestion_comments(household_id,suggestion_id,created_at);
+
 -- ============================================================
 -- ACCESS HELPERS
 -- ============================================================
@@ -313,6 +392,8 @@ for each row execute function public.set_updated_at();
 create trigger meal_suggestions_set_updated_at
 before update on public.meal_suggestions
 for each row execute function public.set_updated_at();
+create trigger recipes_set_updated_at before update on public.recipes for each row execute function public.set_updated_at();
+create trigger recipe_suggestions_set_updated_at before update on public.recipe_suggestions for each row execute function public.set_updated_at();
 
 revoke all on function public.enforce_household_capacity() from public;
 revoke all on function public.set_updated_at() from public;
@@ -721,13 +802,12 @@ begin
   );
 
   if membership_record.role = 'admin' then
-    select exists(select 1 from public.meal_suggestions ms
-      where ms.household_id = membership_record.household_id and ms.status = 'submitted')
+    select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.status='submitted')
+      or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.status='submitted')
     into needs_attention;
   else
-    select exists(select 1 from public.meal_suggestions ms
-      where ms.household_id = membership_record.household_id
-        and ms.suggested_by = current_user_id and ms.status = 'returned')
+    select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.suggested_by=current_user_id and ms.status='returned')
+      or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.suggested_by=current_user_id and rs.status='returned')
     into needs_attention;
   end if;
 
@@ -1068,6 +1148,81 @@ begin
 end;
 $$;
 
+
+-- ============================================================
+-- RECIPE SUGGESTION RPCS
+-- ============================================================
+create or replace function public.create_recipe_suggestion(requested_household_id uuid,suggested_name text,suggested_ingredients text,suggested_method text,suggested_notes text default null)
+returns uuid language plpgsql security definer set search_path='' as $$
+declare new_id uuid; n text:=trim(suggested_name); i text:=trim(suggested_ingredients); m text:=trim(suggested_method); x text:=nullif(trim(suggested_notes),'');
+begin
+ if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
+ if n='' or length(n)>64 then raise exception 'Recipe name must be 1-64 characters'; end if;
+ if i='' or length(i)>4000 then raise exception 'Ingredients must be 1-4000 characters'; end if;
+ if m='' or length(m)>8000 then raise exception 'Method must be 1-8000 characters'; end if;
+ insert into public.recipe_suggestions(household_id,suggested_by,name,ingredients,method,notes)
+ values(requested_household_id,(select auth.uid()),n,i,m,x) returning id into new_id;
+ insert into public.recipe_suggestion_revisions(household_id,suggestion_id,revision,name,ingredients,method,notes,changed_by,change_kind)
+ values(requested_household_id,new_id,1,n,i,m,x,(select auth.uid()),'member_submit');
+ return new_id;
+end;$$;
+
+create or replace function public.return_recipe_suggestion(requested_suggestion_id uuid,review_comment text)
+returns void language plpgsql security definer set search_path='' as $$
+declare r public.recipe_suggestions%rowtype; c text:=trim(review_comment);
+begin
+ if c='' or length(c)>128 then raise exception 'Return comment must be 1-128 characters'; end if;
+ select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
+ if r.id is null then raise exception 'Suggestion not found'; end if;
+ if not public.is_household_admin(r.household_id) then raise exception 'Household admin access required'; end if;
+ if r.status<>'submitted' then raise exception 'Only submitted suggestions can be returned'; end if;
+ update public.recipe_suggestions set status='returned',reviewed_by=(select auth.uid()),reviewed_at=now() where id=r.id;
+ insert into public.recipe_suggestion_comments(household_id,suggestion_id,author_id,body) values(r.household_id,r.id,(select auth.uid()),c);
+end;$$;
+
+create or replace function public.resubmit_recipe_suggestion(requested_suggestion_id uuid,revised_name text,revised_ingredients text,revised_method text,revised_notes text default null,member_reply text default null)
+returns void language plpgsql security definer set search_path='' as $$
+declare r public.recipe_suggestions%rowtype; n text:=trim(revised_name); i text:=trim(revised_ingredients); m text:=trim(revised_method); x text:=nullif(trim(revised_notes),''); c text:=nullif(trim(member_reply),''); nr integer;
+begin
+ select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
+ if r.id is null or r.suggested_by<>(select auth.uid()) or r.status<>'returned' then raise exception 'Recipe suggestion cannot be resubmitted'; end if;
+ nr:=r.revision+1;
+ insert into public.recipe_suggestion_revisions(household_id,suggestion_id,revision,name,ingredients,method,notes,changed_by,change_kind) values(r.household_id,r.id,nr,n,i,m,x,(select auth.uid()),'member_resubmit');
+ if c is not null then insert into public.recipe_suggestion_comments(household_id,suggestion_id,author_id,body) values(r.household_id,r.id,(select auth.uid()),c); end if;
+ update public.recipe_suggestions set name=n,ingredients=i,method=m,notes=x,status='submitted',revision=nr,submitted_at=now(),reviewed_by=null,reviewed_at=null where id=r.id;
+end;$$;
+
+create or replace function public.approve_recipe_suggestion(requested_suggestion_id uuid,approved_name text,approved_ingredients text,approved_method text,approved_notes text default null)
+returns uuid language plpgsql security definer set search_path='' as $$
+declare r public.recipe_suggestions%rowtype; new_id uuid; n text:=trim(approved_name); i text:=trim(approved_ingredients); m text:=trim(approved_method); x text:=nullif(trim(approved_notes),'');
+begin
+ select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
+ if r.id is null then raise exception 'Suggestion not found'; end if;
+ if not public.is_household_admin(r.household_id) or r.status<>'submitted' then raise exception 'Recipe suggestion cannot be approved'; end if;
+ insert into public.recipes(household_id,name,ingredients,method,notes,created_by) values(r.household_id,n,i,m,x,(select auth.uid())) returning id into new_id;
+ update public.recipe_suggestions set name=n,ingredients=i,method=m,notes=x,status='approved',approved_recipe_id=new_id,reviewed_by=(select auth.uid()),reviewed_at=now() where id=r.id;
+ return new_id;
+end;$$;
+
+create or replace function public.reject_recipe_suggestion(requested_suggestion_id uuid,rejection_comment text)
+returns void language plpgsql security definer set search_path='' as $$
+declare r public.recipe_suggestions%rowtype; c text:=trim(rejection_comment);
+begin
+ select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
+ if r.id is null or not public.is_household_admin(r.household_id) or r.status<>'submitted' then raise exception 'Recipe suggestion cannot be rejected'; end if;
+ update public.recipe_suggestions set status='rejected',reviewed_by=(select auth.uid()),reviewed_at=now() where id=r.id;
+ insert into public.recipe_suggestion_comments(household_id,suggestion_id,author_id,body) values(r.household_id,r.id,(select auth.uid()),c);
+end;$$;
+
+create or replace function public.withdraw_recipe_suggestion(requested_suggestion_id uuid)
+returns void language plpgsql security definer set search_path='' as $$
+declare r public.recipe_suggestions%rowtype;
+begin
+ select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
+ if r.id is null or r.suggested_by<>(select auth.uid()) or r.status not in('submitted','returned') then raise exception 'Recipe suggestion cannot be withdrawn'; end if;
+ update public.recipe_suggestions set status='withdrawn' where id=r.id;
+end;$$;
+
 -- ============================================================
 -- CATALOG AND CLEANUP RPCS
 -- ============================================================
@@ -1169,6 +1324,64 @@ begin
 end;
 $$;
 
+create or replace function public.recycle_recipe(requested_recipe_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  recipe_record public.recipes%rowtype;
+begin
+  select * into recipe_record
+  from public.recipes
+  where id = requested_recipe_id
+  for update;
+  if recipe_record.id is null then
+    raise exception 'Recipe not found';
+  end if;
+  if not public.is_household_admin(recipe_record.household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if not recipe_record.is_active then
+    return;
+  end if;
+  update public.recipes
+  set is_active = false,
+      recycled_at = now(),
+      recycled_by = (select auth.uid())
+  where id = recipe_record.id;
+end;
+$$;
+create or replace function public.restore_recipe(requested_recipe_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  recipe_record public.recipes%rowtype;
+begin
+  select * into recipe_record
+  from public.recipes
+  where id = requested_recipe_id
+  for update;
+  if recipe_record.id is null then
+    raise exception 'Recipe not found';
+  end if;
+  if not public.is_household_admin(recipe_record.household_id) then
+    raise exception 'Household admin access required';
+  end if;
+  if recipe_record.is_active then
+    return;
+  end if;
+  update public.recipes
+  set is_active = true,
+      recycled_at = null,
+      recycled_by = null
+  where id = recipe_record.id;
+end;
+$$;
 create or replace function public.clear_recycle_bin(
   requested_household_id uuid
 )
@@ -1179,13 +1392,14 @@ set search_path = ''
 as $$
 declare
   deleted_selections integer := 0;
-  deleted_suggestions integer := 0;
+  deleted_meal_suggestions integer := 0;
+  deleted_recipe_suggestions integer := 0;
   deleted_meals integer := 0;
+  deleted_recipes integer := 0;
 begin
   if not public.is_household_admin(requested_household_id) then
     raise exception 'Household admin access required';
   end if;
-
   delete from public.meal_selections ms
   using public.meals m
   where m.household_id = requested_household_id
@@ -1193,28 +1407,38 @@ begin
     and ms.household_id = m.household_id
     and ms.meal_id = m.id;
   get diagnostics deleted_selections = row_count;
-
   delete from public.meal_suggestions s
   using public.meals m
   where m.household_id = requested_household_id
     and not m.is_active
     and s.household_id = m.household_id
     and s.approved_meal_id = m.id;
-  get diagnostics deleted_suggestions = row_count;
-
+  get diagnostics deleted_meal_suggestions = row_count;
+  delete from public.recipe_suggestions s
+  using public.recipes r
+  where r.household_id = requested_household_id
+    and not r.is_active
+    and s.household_id = r.household_id
+    and s.approved_recipe_id = r.id;
+  get diagnostics deleted_recipe_suggestions = row_count;
   delete from public.meals m
   where m.household_id = requested_household_id
     and not m.is_active;
   get diagnostics deleted_meals = row_count;
-
+  delete from public.recipes r
+  where r.household_id = requested_household_id
+    and not r.is_active;
+  get diagnostics deleted_recipes = row_count;
   return jsonb_build_object(
     'meals', deleted_meals,
+    'recipes', deleted_recipes,
     'selections', deleted_selections,
-    'suggestions', deleted_suggestions
+    'meal_suggestions', deleted_meal_suggestions,
+    'recipe_suggestions', deleted_recipe_suggestions,
+    'suggestions', deleted_meal_suggestions + deleted_recipe_suggestions
   );
 end;
 $$;
-
 create or replace function public.clear_suggestion_log(
   requested_household_id uuid
 )
@@ -1224,20 +1448,17 @@ security definer
 set search_path = ''
 as $$
 declare
-  deleted_count integer := 0;
+  deleted_meals integer := 0;
+  deleted_recipes integer := 0;
 begin
-  if not public.is_household_admin(requested_household_id) then
-    raise exception 'Household admin access required';
-  end if;
-
-  delete from public.meal_suggestions s
-  where s.household_id = requested_household_id
-    and s.status in ('approved', 'rejected', 'withdrawn');
-  get diagnostics deleted_count = row_count;
-  return deleted_count;
+  if not public.is_household_admin(requested_household_id) then raise exception 'Household admin access required'; end if;
+  delete from public.meal_suggestions s where s.household_id=requested_household_id and s.status in ('approved','rejected','withdrawn');
+  get diagnostics deleted_meals = row_count;
+  delete from public.recipe_suggestions s where s.household_id=requested_household_id and s.status in ('approved','rejected','withdrawn');
+  get diagnostics deleted_recipes = row_count;
+  return deleted_meals + deleted_recipes;
 end;
 $$;
-
 create or replace function public.clear_future_plans(
   requested_household_id uuid
 )
@@ -1277,6 +1498,8 @@ revoke all on function public.withdraw_meal_suggestion(uuid) from public;
 revoke all on function public.set_household_gap(uuid, integer) from public;
 revoke all on function public.recycle_meal(uuid) from public;
 revoke all on function public.restore_meal(uuid) from public;
+revoke all on function public.recycle_recipe(uuid) from public;
+revoke all on function public.restore_recipe(uuid) from public;
 revoke all on function public.clear_recycle_bin(uuid) from public;
 revoke all on function public.clear_suggestion_log(uuid) from public;
 revoke all on function public.clear_future_plans(uuid) from public;
@@ -1296,12 +1519,28 @@ grant execute on function public.withdraw_meal_suggestion(uuid) to authenticated
 grant execute on function public.set_household_gap(uuid, integer) to authenticated;
 grant execute on function public.recycle_meal(uuid) to authenticated;
 grant execute on function public.restore_meal(uuid) to authenticated;
+grant execute on function public.recycle_recipe(uuid) to authenticated;
+grant execute on function public.restore_recipe(uuid) to authenticated;
 grant execute on function public.clear_recycle_bin(uuid) to authenticated;
 grant execute on function public.clear_suggestion_log(uuid) to authenticated;
 grant execute on function public.clear_future_plans(uuid) to authenticated;
 grant execute on function public.available_meals_for_range(uuid, date, integer) to authenticated;
 grant execute on function public.get_meal_planner_range(uuid, date, integer) to authenticated;
 grant execute on function public.get_meal_planner_bootstrap(date, integer) to authenticated;
+
+
+revoke all on function public.create_recipe_suggestion(uuid,text,text,text,text) from public;
+revoke all on function public.return_recipe_suggestion(uuid,text) from public;
+revoke all on function public.resubmit_recipe_suggestion(uuid,text,text,text,text,text) from public;
+revoke all on function public.approve_recipe_suggestion(uuid,text,text,text,text) from public;
+revoke all on function public.reject_recipe_suggestion(uuid,text) from public;
+revoke all on function public.withdraw_recipe_suggestion(uuid) from public;
+grant execute on function public.create_recipe_suggestion(uuid,text,text,text,text) to authenticated;
+grant execute on function public.return_recipe_suggestion(uuid,text) to authenticated;
+grant execute on function public.resubmit_recipe_suggestion(uuid,text,text,text,text,text) to authenticated;
+grant execute on function public.approve_recipe_suggestion(uuid,text,text,text,text) to authenticated;
+grant execute on function public.reject_recipe_suggestion(uuid,text) to authenticated;
+grant execute on function public.withdraw_recipe_suggestion(uuid) to authenticated;
 
 -- ============================================================
 -- RLS, TABLE GRANTS, AND POLICIES
@@ -1314,6 +1553,10 @@ alter table public.meal_selections enable row level security;
 alter table public.meal_suggestions enable row level security;
 alter table public.meal_suggestion_revisions enable row level security;
 alter table public.meal_suggestion_comments enable row level security;
+alter table public.recipes enable row level security;
+alter table public.recipe_suggestions enable row level security;
+alter table public.recipe_suggestion_revisions enable row level security;
+alter table public.recipe_suggestion_comments enable row level security;
 
 revoke all on public.households from anon, authenticated;
 revoke all on public.household_members from anon, authenticated;
@@ -1322,6 +1565,10 @@ revoke all on public.meal_selections from anon, authenticated;
 revoke all on public.meal_suggestions from anon, authenticated;
 revoke all on public.meal_suggestion_revisions from anon, authenticated;
 revoke all on public.meal_suggestion_comments from anon, authenticated;
+revoke all on public.recipes from anon, authenticated;
+revoke all on public.recipe_suggestions from anon, authenticated;
+revoke all on public.recipe_suggestion_revisions from anon, authenticated;
+revoke all on public.recipe_suggestion_comments from anon, authenticated;
 
 revoke all on sequence public.meal_suggestion_revisions_id_seq from anon, authenticated;
 revoke all on sequence public.meal_suggestion_comments_id_seq from anon, authenticated;
@@ -1337,6 +1584,11 @@ grant select on public.meal_selections to authenticated;
 grant select on public.meal_suggestions to authenticated;
 grant select on public.meal_suggestion_revisions to authenticated;
 grant select on public.meal_suggestion_comments to authenticated;
+grant select, insert on public.recipes to authenticated;
+grant update (name, ingredients, method, notes) on public.recipes to authenticated;
+grant select on public.recipe_suggestions to authenticated;
+grant select on public.recipe_suggestion_revisions to authenticated;
+grant select on public.recipe_suggestion_comments to authenticated;
 
 create policy "members read their households"
 on public.households for select to authenticated
@@ -1380,6 +1632,14 @@ using (public.is_household_member(household_id));
 create policy "members read suggestion comments"
 on public.meal_suggestion_comments for select to authenticated
 using (public.is_household_member(household_id));
+
+
+create policy "members read household recipes" on public.recipes for select to authenticated using(public.is_household_member(household_id));
+create policy "admins create household recipes" on public.recipes for insert to authenticated with check(public.is_household_admin(household_id) and created_by=(select auth.uid()));
+create policy "admins edit household recipes" on public.recipes for update to authenticated using(public.is_household_admin(household_id)) with check(public.is_household_admin(household_id));
+create policy "members read recipe suggestions" on public.recipe_suggestions for select to authenticated using(public.is_household_member(household_id));
+create policy "members read recipe suggestion revisions" on public.recipe_suggestion_revisions for select to authenticated using(public.is_household_member(household_id));
+create policy "members read recipe suggestion comments" on public.recipe_suggestion_comments for select to authenticated using(public.is_household_member(household_id));
 
 -- Future public-schema objects created by postgres are opt-in, not exposed.
 alter default privileges for role postgres in schema public

@@ -17,6 +17,15 @@ const state = {
   view: 'planner',
   meals: [],
   mealsLoaded: false,
+  recipes: [],
+  recipesLoaded: false,
+  recipeLoadPromise: null,
+  recipeSuggestions: [],
+  recipeComments: [],
+  recipeRevisions: [],
+  recipeSuggestionsLoaded: false,
+  recipeSuggestionLoadPromise: null,
+  manageOpenSections: new Set(),
   plannerCache: new Map(),
   selections: [],
   suggestions: [],
@@ -226,8 +235,10 @@ function renderShell() {
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', async () => {
     const nextView = button.dataset.view
     if (nextView === 'catalog' && state.view !== 'catalog') {
+      state.manageOpenSections.clear()
       state.catalogOpenSections.clear()
       state.suggestionsSectionLoaded = false
+      state.recipeSuggestionsLoaded = false
     }
     state.view = nextView
     await loadView()
@@ -509,8 +520,16 @@ function suggestionNeedsAttention(suggestion) {
     : suggestion.suggested_by === state.user.id && suggestion.status === 'returned'
 }
 
+function recipeSuggestionNeedsAttention(suggestion) {
+  const isAdmin = state.membership.role === 'admin'
+  return isAdmin
+    ? suggestion.status === 'submitted'
+    : suggestion.suggested_by === state.user.id && suggestion.status === 'returned'
+}
 function updateSuggestionAttentionFromState() {
-  state.suggestionsNeedAttention = state.suggestions.some(suggestionNeedsAttention)
+  state.suggestionsNeedAttention =
+    state.suggestions.some(suggestionNeedsAttention) ||
+    state.recipeSuggestions.some(recipeSuggestionNeedsAttention)
   state.suggestionAttentionLoaded = true
   updatePendingSuggestionButton()
 }
@@ -533,19 +552,14 @@ function updatePendingSuggestionButton() {
 
 async function loadSuggestionAttentionCount() {
   const isAdmin = state.membership.role === 'admin'
-  let query = supabase
-    .from('meal_suggestions')
-    .select('id', { count: 'exact', head: true })
-    .eq('household_id', state.household.id)
-
-  query = isAdmin
-    ? query.eq('status', 'submitted')
-    : query.eq('status', 'returned').eq('suggested_by', state.user.id)
-
-  const { count, error } = await query
-  if (error) throw error
-
-  state.suggestionsNeedAttention = (count || 0) > 0
+  let mealQuery = supabase.from('meal_suggestions').select('id', { count:'exact', head:true }).eq('household_id', state.household.id)
+  let recipeQuery = supabase.from('recipe_suggestions').select('id', { count:'exact', head:true }).eq('household_id', state.household.id)
+  mealQuery = isAdmin ? mealQuery.eq('status','submitted') : mealQuery.eq('status','returned').eq('suggested_by',state.user.id)
+  recipeQuery = isAdmin ? recipeQuery.eq('status','submitted') : recipeQuery.eq('status','returned').eq('suggested_by',state.user.id)
+  const [mealResult, recipeResult] = await Promise.all([mealQuery, recipeQuery])
+  if (mealResult.error) throw mealResult.error
+  if (recipeResult.error) throw recipeResult.error
+  state.suggestionsNeedAttention = (mealResult.count || 0) + (recipeResult.count || 0) > 0
   state.suggestionAttentionLoaded = true
   updatePendingSuggestionButton()
 }
@@ -843,53 +857,122 @@ function showAdminReview(s) {
   })
 }
 
-async function renderCatalog() {
-  await loadMeals()
-  const isAdmin = state.membership.role === 'admin'
-  document.querySelector('#view').innerHTML = `
-    ${categories.map(category => renderCatalogDisclosure(category, titleCase(category), renderMealCategory(category, isAdmin))).join('')}
-    ${renderCatalogDisclosure('suggestions', 'Add Meals', '')}
-    <button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention ? '' : 'hidden'}>Review Suggestions</button>`
-
-  document.querySelectorAll('[data-catalog-toggle]').forEach(button => button.addEventListener('click', toggleCatalogDisclosure))
-  document.querySelector('#pending-suggestion-review')?.addEventListener('click', openPendingSuggestions)
-  document.querySelectorAll('[data-recycle]').forEach(button => button.addEventListener('click', toggleRecycle))
-  document.querySelectorAll('[data-rename]').forEach(button => button.addEventListener('click', renameMeal))
-
-  if (state.catalogOpenSections.has('suggestions')) {
-    await renderSuggestionsSection()
-  } else {
-    startSuggestionPreload()
-  }
-
-  if (!state.suggestionAttentionLoaded) {
-    try {
-      await loadSuggestionAttentionCount()
-    } catch (error) {
-      console.error('Could not load pending suggestion count.', error)
-    }
-  } else {
-    updatePendingSuggestionButton()
-  }
+async function ensureRecipes(force = false) {
+  if (state.recipesLoaded && !force) return
+  if (state.recipeLoadPromise && !force) return state.recipeLoadPromise
+  const promise = supabase.from('recipes').select('id,household_id,name,ingredients,method,notes,is_active,recycled_at,created_at,updated_at').eq('household_id',state.household.id).order('name')
+    .then(result => { state.recipes=unwrap(result); state.recipesLoaded=true })
+    .finally(() => { if(state.recipeLoadPromise===promise) state.recipeLoadPromise=null })
+  state.recipeLoadPromise=promise
+  return promise
 }
 
-async function openPendingSuggestions() {
-  const toggle = document.querySelector('[data-catalog-toggle="suggestions"]')
-  const content = document.querySelector('#suggestions-section-content')
-  if (!toggle || !content) return
+async function ensureRecipeSuggestions(force = false) {
+  if (state.recipeSuggestionsLoaded && !force) return
+  if (state.recipeSuggestionLoadPromise && !force) return state.recipeSuggestionLoadPromise
+  const promise = (async () => {
+    state.recipeSuggestions=unwrap(await supabase.from('recipe_suggestions').select('*').eq('household_id',state.household.id).order('updated_at',{ascending:false}))
+    const ids=state.recipeSuggestions.map(x=>x.id)
+    if(!ids.length){state.recipeComments=[];state.recipeRevisions=[]}
+    else {
+      const [c,r]=await Promise.all([
+        supabase.from('recipe_suggestion_comments').select('*').eq('household_id',state.household.id).in('suggestion_id',ids).order('created_at'),
+        supabase.from('recipe_suggestion_revisions').select('*').eq('household_id',state.household.id).in('suggestion_id',ids).order('revision')
+      ])
+      state.recipeComments=unwrap(c); state.recipeRevisions=unwrap(r)
+    }
+    state.recipeSuggestionsLoaded=true
+    updateSuggestionAttentionFromState()
+  })().finally(()=>{if(state.recipeSuggestionLoadPromise===promise)state.recipeSuggestionLoadPromise=null})
+  state.recipeSuggestionLoadPromise=promise
+  return promise
+}
 
-  state.catalogOpenSections.add('suggestions')
-  toggle.setAttribute('aria-expanded', 'true')
-  content.hidden = false
+function startManagePreloads(){requestAnimationFrame(()=>{void Promise.allSettled([ensureRecipes(),ensureSuggestionData(),ensureRecipeSuggestions()])})}
 
-  await renderSuggestionsSection()
+function renderManageDisclosure(key,label,content){const open=state.manageOpenSections.has(key);return `<section class="card catalog-section"><button class="catalog-section-heading" type="button" data-manage-toggle="${key}" aria-expanded="${open}"><h2>${escapeHtml(label)}</h2></button><div id="manage-${key}" class="catalog-section-content" ${open?'':'hidden'}>${content}</div></section>`}
+function renderMealsCatalog(isAdmin){return `${categories.map(c=>renderCatalogDisclosure(c,titleCase(c),renderMealCategory(c,isAdmin))).join('')}${renderCatalogDisclosure('suggestions','Add Meal','')}`}
+function renderRecipeList(){
+ const admin=state.membership.role==='admin'
+ const recipes=[...state.recipes].sort((a,b)=>a.is_active!==b.is_active?(a.is_active?-1:1):a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
+ return `<div class="stack">${recipes.map(r=>`<section class="card catalog-section" data-recipe="${r.id}"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><div class="catalog-section-content stack" hidden><div class="muted">${r.is_active?'Active':'Inactive'}</div><h4>Ingredients</h4><div>${escapeHtml(r.ingredients).replaceAll('\n','<br>')}</div><h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn ${r.is_active?'caution':'secondary'} small" type="button" data-recycle-recipe="${r.id}">${r.is_active?'Delete':'Restore'}</button></div>`:''}</div></section>`).join('')||'<div class="empty">No recipes saved.</div>'}</div>`
+}
+function toggleRecipeDisclosure(event){
+ const button=event.currentTarget
+ const content=button.nextElementSibling
+ const opening=button.getAttribute('aria-expanded')!=='true'
+ button.setAttribute('aria-expanded',String(opening))
+ content.hidden=!opening
+}
+function editRecipe(event){
+ const recipe=state.recipes.find(r=>r.id===event.currentTarget.dataset.editRecipe)
+ const content=event.currentTarget.closest('[data-recipe]').querySelector('.catalog-section-content')
+ content.innerHTML=`<form class="stack" data-edit-recipe-form="${recipe.id}"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(recipe.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(recipe.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(recipe.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(recipe.notes||'')}</textarea></label><div class="row wrap"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-cancel-recipe-edit>Cancel</button></div></form>`
+ const form=content.querySelector('form')
+ form.addEventListener('submit',saveRecipeEdit)
+ form.querySelector('[data-cancel-recipe-edit]').addEventListener('click',()=>renderRecipesSection())
+ form.querySelector('input[name="name"]').focus()
+}
+async function saveRecipeEdit(event){
+ event.preventDefault();const form=event.currentTarget,button=event.submitter,data=new FormData(form)
+ setBusy(button,true,'Saving...')
+ try{unwrap(await supabase.from('recipes').update({name:String(data.get('name')).trim(),ingredients:String(data.get('ingredients')).trim(),method:String(data.get('method')).trim(),notes:String(data.get('notes')).trim()||null}).eq('id',form.dataset.editRecipeForm).eq('household_id',state.household.id));state.recipesLoaded=false;toast('Recipe updated.');await renderRecipesSection(true)}
+ catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+}
+async function toggleRecipeRecycle(event){
+ const recipe=state.recipes.find(r=>r.id===event.currentTarget.dataset.recycleRecipe)
+ if(recipe.is_active&&!confirm(`Delete ${recipe.name}? It will remain available for restoration.`))return
+ const button=event.currentTarget
+ setBusy(button,true,recipe.is_active?'Deleting...':'Restoring...')
+ try{unwrap(await supabase.rpc(recipe.is_active?'recycle_recipe':'restore_recipe',{requested_recipe_id:recipe.id}));state.recipesLoaded=false;toast(recipe.is_active?'Moved to recycle bin.':'Recipe restored.');await renderRecipesSection(true)}
+ catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+}
 
-  requestAnimationFrame(() => {
-    document.querySelector('#suggestion-history')?.scrollIntoView({
-      behavior: 'smooth',
-      block: 'start'
-    })
-  })
+async function renderRecipesSection(force=false){
+ const c=document.querySelector('#manage-recipes'); if(!c)return
+ await ensureRecipes(force)
+ c.innerHTML=`${renderRecipeList()}${renderCatalogDisclosure('add-recipes','Add Recipe','')}`
+ c.querySelectorAll('[data-recipe-toggle]').forEach(b=>b.addEventListener('click',toggleRecipeDisclosure))
+ c.querySelectorAll('[data-edit-recipe]').forEach(b=>b.addEventListener('click',editRecipe))
+ c.querySelectorAll('[data-recycle-recipe]').forEach(b=>b.addEventListener('click',toggleRecipeRecycle))
+ c.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
+ if(state.catalogOpenSections.has('add-recipes'))await renderRecipeAddSection(force)
+}
+
+async function renderRecipeAddSection(force=false){
+ const c=document.querySelector('#catalog-section-add-recipes'); if(!c)return; const admin=state.membership.role==='admin'
+ await ensureRecipeSuggestions(force)
+ c.innerHTML=`<form id="recipe-form" class="stack"><label>Recipe name<input name="name" maxlength="64" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required></textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required></textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3"></textarea></label><button class="btn" type="submit">${admin?'Add recipe':'Submit suggestion'}</button></form><div id="recipe-suggestion-history" class="stack suggestion-list-block"><h3>${admin?'Review Suggestions':'My Suggestions'}</h3>${renderRecipeSuggestionHistory()}</div>`
+ c.querySelector('#recipe-form').addEventListener('submit',saveRecipe)
+ c.querySelectorAll('[data-recipe-action]').forEach(b=>b.addEventListener('click',recipeSuggestionAction))
+}
+
+function renderRecipeSuggestionHistory(){const admin=state.membership.role==='admin';const visible=admin?state.recipeSuggestions:state.recipeSuggestions.filter(x=>x.suggested_by===state.user.id);return `<div class="list">${visible.map(r=>`<article class="list-item stack" data-recipe-suggestion="${r.id}"><div class="row space"><strong>${escapeHtml(r.name)}</strong><span class="badge ${r.status}">${escapeHtml(r.status)}</span></div><div class="muted">Recipe</div><div class="row wrap">${r.status==='returned'&&r.suggested_by===state.user.id?'<button class="btn secondary small" data-recipe-action="edit">Review</button>':''}${['submitted','returned'].includes(r.status)&&r.suggested_by===state.user.id?'<button class="btn caution small" data-recipe-action="withdraw">Withdraw</button>':''}${admin&&r.status==='submitted'?'<button class="btn secondary small" data-recipe-action="review">Review</button>':''}</div></article>`).join('')||'<div class="empty">No recipe suggestions.</div>'}</div>`}
+async function saveRecipe(e){e.preventDefault();const b=e.submitter,d=new FormData(e.currentTarget),args={name:String(d.get('name')).trim(),ingredients:String(d.get('ingredients')).trim(),method:String(d.get('method')).trim(),notes:String(d.get('notes')).trim()||null};setBusy(b,true,'Saving...');try{if(state.membership.role==='admin'){unwrap(await supabase.from('recipes').insert({household_id:state.household.id,...args,created_by:state.user.id}));state.recipesLoaded=false;toast('Recipe added.')}else{unwrap(await supabase.rpc('create_recipe_suggestion',{requested_household_id:state.household.id,suggested_name:args.name,suggested_ingredients:args.ingredients,suggested_method:args.method,suggested_notes:args.notes}));state.recipeSuggestionsLoaded=false;toast('Suggestion submitted.')}await renderRecipesSection(true)}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}}
+async function recipeSuggestionAction(e){const b=e.currentTarget,id=b.closest('[data-recipe-suggestion]').dataset.recipeSuggestion,r=state.recipeSuggestions.find(x=>x.id===id);if(b.dataset.recipeAction==='withdraw'){if(!confirm('Withdraw this suggestion?'))return;unwrap(await supabase.rpc('withdraw_recipe_suggestion',{requested_suggestion_id:id}));await renderRecipesSection(true);return}showRecipeReview(r,b.dataset.recipeAction==='review')}
+function showRecipeReview(r,admin){const c=document.querySelector('#catalog-section-add-recipes');c.innerHTML=`<section class="card stack"><h3>${admin?'Review':'Revise and resubmit'}</h3><form id="recipe-review-form" class="stack"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(r.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(r.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(r.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(r.notes||'')}</textarea></label>${admin?'<label>Reason for return/rejection<textarea name="reason" maxlength="128" rows="3"></textarea></label>':'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>'}<div class="row wrap"><button class="btn" type="submit">${admin?'Approve':'Resubmit'}</button>${admin?'<button class="btn secondary" type="button" data-recipe-decision="return">Return</button><button class="btn caution" type="button" data-recipe-decision="reject">Reject</button>':''}<button class="btn ghost" type="button" id="cancel-recipe-review">Cancel</button></div></form></section>`;c.querySelector('#cancel-recipe-review').onclick=()=>renderRecipesSection();const f=c.querySelector('#recipe-review-form');f.onsubmit=async e=>{e.preventDefault();const d=new FormData(f),args={requested_suggestion_id:r.id};if(admin)Object.assign(args,{approved_name:String(d.get('name')).trim(),approved_ingredients:String(d.get('ingredients')).trim(),approved_method:String(d.get('method')).trim(),approved_notes:String(d.get('notes')).trim()||null});else Object.assign(args,{revised_name:String(d.get('name')).trim(),revised_ingredients:String(d.get('ingredients')).trim(),revised_method:String(d.get('method')).trim(),revised_notes:String(d.get('notes')).trim()||null,member_reply:String(d.get('reply')).trim()||null});unwrap(await supabase.rpc(admin?'approve_recipe_suggestion':'resubmit_recipe_suggestion',args));state.recipesLoaded=false;await renderRecipesSection(true)};c.querySelectorAll('[data-recipe-decision]').forEach(b=>b.onclick=async()=>{const reason=String(new FormData(f).get('reason')).trim();if(!reason){toast('Reason is required.','error');return}unwrap(await supabase.rpc(b.dataset.recipeDecision==='return'?'return_recipe_suggestion':'reject_recipe_suggestion',{requested_suggestion_id:r.id,[b.dataset.recipeDecision==='return'?'review_comment':'rejection_comment']:reason}));await renderRecipesSection(true)})}
+
+async function toggleManageDisclosure(e){const b=e.currentTarget,key=b.dataset.manageToggle,content=b.nextElementSibling,opening=!state.manageOpenSections.has(key);if(opening)state.manageOpenSections.add(key);else state.manageOpenSections.delete(key);b.setAttribute('aria-expanded',String(opening));content.hidden=!opening;if(opening&&key==='recipes')await renderRecipesSection();}
+
+async function renderCatalog() {
+  await loadMeals()
+  const isAdmin=state.membership.role==='admin'
+  document.querySelector('#view').innerHTML=`${renderManageDisclosure('recipes','Recipes','<div class="empty">Loading...</div>')}${renderManageDisclosure('meals','Meals',renderMealsCatalog(isAdmin))}<button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention?'':'hidden'}>Review Suggestions</button>`
+  document.querySelectorAll('[data-manage-toggle]').forEach(b=>b.addEventListener('click',toggleManageDisclosure))
+  document.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
+  document.querySelector('#pending-suggestion-review')?.addEventListener('click',openPendingSuggestions)
+  document.querySelectorAll('[data-recycle]').forEach(b=>b.addEventListener('click',toggleRecycle))
+  document.querySelectorAll('[data-rename]').forEach(b=>b.addEventListener('click',renameMeal))
+  if(state.manageOpenSections.has('recipes'))await renderRecipesSection()
+  if(state.manageOpenSections.has('meals')&&state.catalogOpenSections.has('suggestions'))await renderSuggestionsSection()
+  startManagePreloads()
+  updatePendingSuggestionButton()
+}
+async function openPendingSuggestions(){
+  await Promise.all([ensureSuggestionData(),ensureRecipeSuggestions()])
+  const mealPending=state.suggestions.some(suggestionNeedsAttention)
+  if(mealPending){state.manageOpenSections.add('meals');state.catalogOpenSections.add('suggestions');await renderCatalog();document.querySelector('#suggestion-history')?.scrollIntoView({behavior:'smooth',block:'start'})}
+  else {state.manageOpenSections.add('recipes');state.catalogOpenSections.add('add-recipes');await renderCatalog();document.querySelector('#recipe-suggestion-history')?.scrollIntoView({behavior:'smooth',block:'start'})}
 }
 
 function renderCatalogDisclosure(key, label, content) {
@@ -929,10 +1012,11 @@ async function toggleCatalogDisclosure(event) {
   button.setAttribute('aria-expanded', String(opening))
   content.hidden = !opening
 
-  if (opening && key === 'suggestions') {
+  if (opening && (key === 'suggestions' || key === 'add-recipes')) {
     button.disabled = true
     try {
-      await renderSuggestionsSection()
+      if (key === 'suggestions') await renderSuggestionsSection()
+      else await renderRecipeAddSection()
     } catch (error) {
       state.catalogOpenSections.delete(key)
       button.setAttribute('aria-expanded', 'false')
@@ -941,8 +1025,7 @@ async function toggleCatalogDisclosure(event) {
     } finally {
       button.disabled = false
     }
-  }
-}
+  }}
 
 async function addMeal(event){
   event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Adding...')
@@ -1018,7 +1101,7 @@ async function renderHousehold(){
       </div>
       <hr>
       <div class="cleanup-action">
-        <div><strong>Recycle bin</strong><p class="muted">Permanently remove every deleted meal along with linked historical records.</p></div>
+        <div><strong>Recycle bin</strong><p class="muted">Permanently remove every deleted meal and recipe along with linked historical records.</p></div>
         <button id="clear-recycle" class="btn ghost" type="button">Clear Recycle Bin</button>
       </div>
       <hr>
@@ -1065,7 +1148,7 @@ function confirmCleanup(kind) {
 
   if (kind === 'recycle') {
     title.textContent = 'Clear Recycle Bin?'
-    message.textContent = 'This permanently deletes every recycled meal. Historical planner selections using those meals and linked approved-suggestion records will also be deleted. This cannot be undone.'
+    message.textContent = 'This permanently deletes every recycled meal and recipe. Linked historical planner selections and approved-suggestion records will also be deleted. This cannot be undone.'
   } else if (kind === 'suggestions') {
     title.textContent = 'Clear Suggestion Log?'
     message.textContent = 'This permanently deletes all approved, rejected and withdrawn suggestions, including their comments and revision history. Submitted and returned suggestions are kept because they are still actionable. This cannot be undone.'
@@ -1084,8 +1167,9 @@ function confirmCleanup(kind) {
           requested_household_id: state.household.id
         }))
         state.mealsLoaded = false
+        state.recipesLoaded = false
         clearPlannerCache()
-        toast(`Deleted ${result.meals || 0} recycled meal(s).`)
+        toast(`Deleted ${result.meals || 0} recycled meal(s) and ${result.recipes || 0} recycled recipe(s).`)
       } else if (kind === 'suggestions') {
         const count = unwrap(await supabase.rpc('clear_suggestion_log', {
           requested_household_id: state.household.id
