@@ -926,9 +926,13 @@ function renderIngredients(value) {
           <span class="ingredient-name">
             ${escapeHtml(row.ingredient)}
           </span>
-          <span class="ingredient-quantity">
-            ${escapeHtml(row.quantity)}
-          </span>
+
+          ${row.quantity ? `
+            <span class="ingredient-leader" aria-hidden="true"></span>
+            <span class="ingredient-quantity">
+              ${escapeHtml(row.quantity)}
+            </span>
+          ` : ''}
         </div>
       `).join('')}
     </div>
