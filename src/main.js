@@ -895,8 +895,46 @@ function renderMealsCatalog(isAdmin){return `${categories.map(c=>renderCatalogDi
 function renderRecipeList(){
  const admin=state.membership.role==='admin'
  const recipes=[...state.recipes].sort((a,b)=>a.is_active!==b.is_active?(a.is_active?-1:1):a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
- return `<div class="stack">${recipes.map(r=>`<section class="card catalog-section" data-recipe="${r.id}"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><div class="catalog-section-content stack" hidden><div class="muted">${r.is_active?'Active':'Inactive'}</div><h4>Ingredients</h4><div>${escapeHtml(r.ingredients).replaceAll('\n','<br>')}</div><h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn ${r.is_active?'caution':'secondary'} small" type="button" data-recycle-recipe="${r.id}">${r.is_active?'Delete':'Restore'}</button></div>`:''}</div></section>`).join('')||'<div class="empty">No recipes saved.</div>'}</div>`
+ return `<div class="stack">${recipes.map(r=>`<section class="card catalog-section" data-recipe="${r.id}"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><div class="catalog-section-content stack" hidden>${r.is_active ? '' : '<div class="muted">Inactive</div>'}<h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn ${r.is_active?'caution':'secondary'} small" type="button" data-recycle-recipe="${r.id}">${r.is_active?'Delete':'Restore'}</button></div>`:''}</div></section>`).join('')||'<div class="empty">No recipes saved.</div>'}</div>`
 }
+
+function renderIngredients(value) {
+  const rows = String(value || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(line => {
+      const commaIndex = line.lastIndexOf(',')
+
+      if (commaIndex === -1) {
+        return {
+          ingredient: line,
+          quantity: ''
+        }
+      }
+
+      return {
+        ingredient: line.slice(0, commaIndex).trim(),
+        quantity: line.slice(commaIndex + 1).trim()
+      }
+    })
+
+  return `
+    <div class="ingredient-table">
+      ${rows.map(row => `
+        <div class="ingredient-row">
+          <span class="ingredient-name">
+            ${escapeHtml(row.ingredient)}
+          </span>
+          <span class="ingredient-quantity">
+            ${escapeHtml(row.quantity)}
+          </span>
+        </div>
+      `).join('')}
+    </div>
+  `
+}
+
 function toggleRecipeDisclosure(event){
  const button=event.currentTarget
  const content=button.nextElementSibling
