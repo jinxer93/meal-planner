@@ -1189,6 +1189,13 @@ async function saveBabyMealEnabled(event) {
   const previousEnabled = Boolean(state.household.baby_meal_enabled)
   const enabled = toggle.checked
   const gapControl = document.querySelector('#baby-meal-gap-control')
+  if (previousEnabled && !enabled) {
+    const confirmed = window.confirm( 'Disable Baby Meal?\n\nBaby Meals will be hidden from Planner and Meal catalog. Existing Baby Meal records and selections will remain saved.')
+    if (!confirmed) {
+      toggle.checked = true
+      return
+    }
+  }
   toggle.disabled = true
   if (gapControl) gapControl.hidden = !enabled
   try {
