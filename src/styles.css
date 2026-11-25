@@ -107,7 +107,11 @@ h2,h3,p { overflow-wrap:anywhere; }
 /* Add Recipe & Add Meal buttons right align*/
 [data-catalog-toggle="add-recipes"] h2, [data-catalog-toggle="suggestions"] h2 { display: flex; justify-content: flex-end; width: 100%; }
 /* Recipe buttons right align*/
-.recipe-actions { justify-content: flex-end; width: 100%; }
+.recipe-actions { display: flex; align-items: center; justify-content: flex-end; width: 100%; }
+.recipe-admin-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.recipe-title-row { display: flex; align-items: center; padding-right:12px }
+.recipe-title-row .catalog-section-heading { flex: 1; min-width: 0; }
+.share-button { display:inline-flex; align-items:center; justify-content:center; width:38px; height:38px; padding:0} .share-icon { display:block; width:35px; height:35px } .share-icon--ios{display:none}.share-icon--android{display:block}@supports(-webkit-touch-callout:none){.share-icon--ios{display:block}.share-icon--android{display:none}}
 /* Tighter expanded recipe layout */
 [data-recipe] > .catalog-section-content { gap: 0.25rem; }
 [data-recipe] > .catalog-section-content h4 { margin: 0.6rem 0 0; }

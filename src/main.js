@@ -895,7 +895,7 @@ function renderMealsCatalog(isAdmin){return `${categories.map(c=>renderCatalogDi
 function renderRecipeList(){
  const admin=state.membership.role==='admin'
  const recipes=[...state.recipes].sort((a,b)=>a.is_active!==b.is_active?(a.is_active?-1:1):a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
- return `<div class="stack">${recipes.map(r=>`<section class="card catalog-section" data-recipe="${r.id}"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><div class="catalog-section-content stack" hidden>${r.is_active ? '' : '<div class="muted">Inactive</div>'}<h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn ${r.is_active?'caution':'secondary'} small" type="button" data-recycle-recipe="${r.id}">${r.is_active?'Delete':'Restore'}</button></div>`:''}</div></section>`).join('')||'<div class="empty">No recipes saved.</div>'}</div>`
+ return `<div class="stack">${recipes.map(r=>`<section class="card catalog-section" data-recipe="${r.id}"><div class="recipe-title-row"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><button class="btn ghost small recipe-share-button share-button" type="button" data-share-recipe="${r.id}" aria-label="Share ${escapeHtml(r.name)}" title="Share"><svg class="share-icon share-icon--ios" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 10H5.5A1.5 1.5 0 0 0 4 11.5v7A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg><svg class="share-icon share-icon--android" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="2.5" fill="currentColor"></circle><circle cx="6" cy="12" r="2.5" fill="currentColor"></circle><circle cx="18" cy="19" r="2.5" fill="currentColor"></circle><path d="M8.2 10.8 15.8 6.3M8.2 13.2l7.6 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button></div><div class="catalog-section-content stack" hidden>${r.is_active ? '' : '<div class="muted">Inactive</div>'}<h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn ${r.is_active?'caution':'secondary'} small" type="button" data-recycle-recipe="${r.id}">${r.is_active?'Delete':'Restore'}</button></div>`:''}</div></section>`).join('')||'<div class="empty">No recipes saved.</div>'}</div>`
 }
 
 function renderIngredients(value) {
@@ -939,9 +939,51 @@ function renderIngredients(value) {
   `
 }
 
+function recipeShareText(recipe){
+ const ingredients=String(recipe.ingredients||'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>{
+  const commaIndex=line.lastIndexOf(',')
+  if(commaIndex===-1)return `• ${line}`
+  const ingredient=line.slice(0,commaIndex).trim()
+  const quantity=line.slice(commaIndex+1).trim()
+  return quantity?`• ${ingredient}: ${quantity}`:`• ${ingredient}`
+ }).join('\n')
+ const sections=[recipe.name,'','Ingredients',ingredients,'','Method',String(recipe.method||'').trim()]
+ if(recipe.notes)sections.push('','Notes',String(recipe.notes).trim())
+ return sections.join('\n')
+}
+async function shareRecipe(event){
+ event.stopPropagation()
+ const recipe=state.recipes.find(item=>item.id===event.currentTarget.dataset.shareRecipe)
+ if(!recipe){toast('Recipe not found.','error');return}
+ const text=recipeShareText(recipe)
+ const shareData={title:recipe.name,text}
+ if(typeof navigator.share==='function'&&(typeof navigator.canShare!=='function'||navigator.canShare(shareData))){
+  try{await navigator.share(shareData);return}
+  catch(error){if(error?.name==='AbortError')return}
+ }
+ await copyRecipeToClipboard(text)
+}
+async function copyRecipeToClipboard(text){
+ if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){
+  try{await navigator.clipboard.writeText(text);toast('Recipe copied to clipboard.');return}catch{}
+ }
+ const textarea=document.createElement('textarea')
+ textarea.value=text
+ textarea.setAttribute('readonly','')
+ textarea.setAttribute('aria-hidden','true')
+ textarea.style.position='fixed'
+ textarea.style.top='0'
+ textarea.style.left='-9999px'
+ textarea.style.opacity='0'
+ document.body.appendChild(textarea)
+ textarea.focus();textarea.select();textarea.setSelectionRange(0,textarea.value.length)
+ try{if(!document.execCommand('copy'))throw new Error('Copy failed');toast('Recipe copied to clipboard.')}
+ catch{toast('Could not share or copy the recipe.','error')}
+ finally{textarea.remove()}
+}
 function toggleRecipeDisclosure(event){
  const button=event.currentTarget
- const content=button.nextElementSibling
+ const content=button.closest('[data-recipe]').querySelector('.catalog-section-content')
  const opening=button.getAttribute('aria-expanded')!=='true'
  button.setAttribute('aria-expanded',String(opening))
  content.hidden=!opening
@@ -975,6 +1017,7 @@ async function renderRecipesSection(force=false){
  await ensureRecipes(force)
  c.innerHTML=`${renderRecipeList()}${renderCatalogDisclosure('add-recipes','Add Recipe','')}`
  c.querySelectorAll('[data-recipe-toggle]').forEach(b=>b.addEventListener('click',toggleRecipeDisclosure))
+ c.querySelectorAll('[data-share-recipe]').forEach(b=>b.addEventListener('click',shareRecipe))
  c.querySelectorAll('[data-edit-recipe]').forEach(b=>b.addEventListener('click',editRecipe))
  c.querySelectorAll('[data-recycle-recipe]').forEach(b=>b.addEventListener('click',toggleRecipeRecycle))
  c.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
