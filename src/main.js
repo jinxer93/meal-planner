@@ -4,7 +4,8 @@ import { localISO, daysFrom, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 
 const app = document.querySelector('#app')
-const categories = ['breakfast', 'lunch_gravy', 'lunch_dry', 'dinner']
+const standardCategories = ['breakfast', 'lunch_gravy', 'lunch_dry', 'dinner']
+function enabledMealCategories() { return state.household?.baby_meal_enabled ? [...standardCategories, 'baby_meal'] : standardCategories }
 
 const state = {
   session: null,
@@ -42,7 +43,8 @@ const categoryLabels = {
   breakfast: 'Breakfast',
   lunch_gravy: 'Lunch Gravy',
   lunch_dry: 'Lunch Dry',
-  dinner: 'Dinner'
+  dinner: 'Dinner',
+  baby_meal: 'Baby Meal'
 }
 
 function titleCase(value) {
@@ -88,7 +90,7 @@ function saveTheme(theme) {
 }
 
 function plannerCacheKey(startDate, dayCount) {
-  return `${state.household.id}:${startDate}:${dayCount}:${state.household.gap}`
+  return `${state.household.id}:${startDate}:${dayCount}:${state.household.gap}:${Number(state.household.baby_meal_enabled)}:${state.household.baby_meal_gap}`
 }
 
 function clearPlannerCache() {
@@ -167,7 +169,7 @@ async function loadContext() {
 
   const households = unwrap(await supabase
     .from('households')
-    .select('id,name,gap,created_at')
+    .select('id,name,gap,baby_meal_enabled,baby_meal_gap,created_at')
     .eq('id', state.membership.household_id)
     .limit(1))
 
@@ -386,6 +388,7 @@ ${days.map(date => `
         ${renderPlannerMealGroup(date, 'Breakfast', ['breakfast'], formatDay(date))}
         ${renderPlannerMealGroup(date, 'Lunch', ['lunch_gravy', 'lunch_dry'])}
         ${renderPlannerMealGroup(date, 'Dinner', ['dinner'])}
+        ${state.household.baby_meal_enabled ? renderPlannerMealGroup(date, 'Baby Meal', ['baby_meal']) : ''}
       </section>`).join('')}`
 
   document.querySelectorAll('.meal-select').forEach(select => {
@@ -625,12 +628,12 @@ async function renderSuggestionsSection(forceLoad = false) {
       ${isAdmin ? `
         <form id="meal-form" class="grid2">
           <label>Name<input name="name" maxlength="64" required></label>
-          <label>Category<select id="meal-category" name="category">${categories.map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+          <label>Category<select id="meal-category" name="category">${enabledMealCategories().map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
           <button class="btn" type="submit">Add meal</button>
         </form>` : `
         <form id="inline-suggestion-form" class="grid2">
           <label>Meal name<input name="name" maxlength="64" autocomplete="off" required></label>
-          <label>Category<select name="category">${categories.map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+          <label>Category<select name="category">${[...new Set([...enabledMealCategories(), s.category])].map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
           <button class="btn" type="submit">Submit suggestion</button>
         </form>`}
     </div>
@@ -787,7 +790,7 @@ function showSuggestionEdit(s) {
   document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>${returned?'Revise and resubmit':'Edit draft'}</h2>
     <form id="edit-suggestion" class="stack">
       <label>Meal name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
-      <label>Category<select name="category">${categories.map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
+      <label>Category<select name="category">${[...new Set([...enabledMealCategories(), s.category])].map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
       ${returned?'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>':''}
       <div class="row wrap"><button class="btn" type="submit">${returned?'Resubmit':'Save draft'}</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
     </form></section>`
@@ -816,7 +819,7 @@ function showAdminReview(s) {
     </div>
     <form id="review-form" class="stack">
       <label>Meal name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
-      <label>Category<select name="category">${categories.map(x => `<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
+      <label>Category<select name="category">${[...new Set([...enabledMealCategories(), s.category])].map(x => `<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
       <div class="row wrap">
         <button class="btn" type="submit">Approve</button>
         <button class="btn secondary" type="button" data-decision="return">Return</button>
@@ -891,7 +894,7 @@ async function ensureRecipeSuggestions(force = false) {
 function startManagePreloads(){requestAnimationFrame(()=>{void Promise.allSettled([ensureRecipes(),ensureSuggestionData(),ensureRecipeSuggestions()])})}
 
 function renderManageDisclosure(key,label,content){const open=state.manageOpenSections.has(key);return `<section class="card catalog-section"><button class="catalog-section-heading" type="button" data-manage-toggle="${key}" aria-expanded="${open}"><h2>${escapeHtml(label)}</h2></button><div id="manage-${key}" class="catalog-section-content" ${open?'':'hidden'}>${content}</div></section>`}
-function renderMealsCatalog(isAdmin){return `${categories.map(c=>renderCatalogDisclosure(c,titleCase(c),renderMealCategory(c,isAdmin))).join('')}${renderCatalogDisclosure('suggestions','Add Meal','')}`}
+function renderMealsCatalog(isAdmin){return `${enabledMealCategories().map(c=>renderCatalogDisclosure(c,titleCase(c),renderMealCategory(c,isAdmin))).join('')}${renderCatalogDisclosure('suggestions','Add Meal','')}`}
 function renderRecipeList(){
  const admin=state.membership.role==='admin'
  const recipes=[...state.recipes].sort((a,b)=>a.is_active!==b.is_active?(a.is_active?-1:1):a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
@@ -1165,6 +1168,41 @@ async function saveMealGap(event) {
   }
 }
 
+async function saveBabyMealGap(event) {
+  const select = event.currentTarget
+  const previousGap = state.household.baby_meal_gap
+  const gap = Number.parseInt(select.value, 10)
+  select.disabled = true
+  try {
+    unwrap(await supabase.rpc('set_household_baby_meal_gap', { requested_household_id: state.household.id, requested_gap: gap }))
+    state.household.baby_meal_gap = gap
+    state.plannerDayCount = 4
+    clearPlannerCache()
+    toast('Baby Meal repeat rule updated.')
+  } catch (error) {
+    select.value = String(previousGap)
+    toast(errorMessage(error), 'error')
+  } finally { select.disabled = false }
+}
+async function saveBabyMealEnabled(event) {
+  const toggle = event.currentTarget
+  const previousEnabled = Boolean(state.household.baby_meal_enabled)
+  const enabled = toggle.checked
+  const gapControl = document.querySelector('#baby-meal-gap-control')
+  toggle.disabled = true
+  if (gapControl) gapControl.hidden = !enabled
+  try {
+    unwrap(await supabase.rpc('set_baby_meal_enabled', { requested_household_id: state.household.id, requested_enabled: enabled }))
+    state.household.baby_meal_enabled = enabled
+    state.plannerDayCount = 4
+    clearPlannerCache()
+    toast(enabled ? 'Baby Meal enabled.' : 'Baby Meal disabled.')
+  } catch (error) {
+    toggle.checked = previousEnabled
+    if (gapControl) gapControl.hidden = !previousEnabled
+    toast(errorMessage(error), 'error')
+  } finally { toggle.disabled = false }
+}
 async function renderHousehold(){
   const isAdmin = state.membership.role === 'admin'
   const theme = savedTheme()
@@ -1177,17 +1215,12 @@ async function renderHousehold(){
         <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
       </select>
     </section>
-    <section class="card stack">
-      <div>
-        <h2>Meal Repeat Rule</h2>
-        <p class="muted">${isAdmin
-          ? 'Minimum number of days before the same meal is permitted again:'
-          : `Meals can be repeated after ${state.household.gap} days.`}</p>
-      </div>
-      ${isAdmin ? `<select id="meal-gap-select" aria-label="Meal repeat rule">
-        ${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.gap ? 'selected' : ''}>${gap}</option>`).join('')}
-      </select>` : ''}
-    </section>
+	<section class="card stack">
+	  <div><h2>Meal Scheduling</h2><p class="muted">${isAdmin ? 'Minimum number of days before the same meal is permitted again:' : `Standard meals can be repeated after ${state.household.gap} days.`}</p></div>
+	  ${isAdmin ? `<label>Standard Meals<select id="meal-gap-select" aria-label="Standard meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label>
+	  <div id="baby-meal-gap-control" ${state.household.baby_meal_enabled ? '' : 'hidden'}><label>Baby Meals<select id="baby-meal-gap-select" aria-label="Baby Meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.baby_meal_gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label></div>
+	  <div class="setting-toggle"><label for="baby-meal-enabled">Enable Baby Meal</label><input id="baby-meal-enabled" type="checkbox" role="switch" aria-controls="baby-meal-gap-control" ${state.household.baby_meal_enabled ? 'checked' : ''}></div>` : `<p class="muted">Baby Meals ${state.household.baby_meal_enabled ? `can be repeated after ${state.household.baby_meal_gap} days.` : 'are disabled.'}</p>`}
+	</section>
     ${isAdmin ? `<section class="card stack">
       <div><h2>Housekeeping</h2></div>
       <div class="cleanup-action">
@@ -1229,6 +1262,8 @@ async function renderHousehold(){
 
   if (isAdmin) {
     document.querySelector('#meal-gap-select').addEventListener('change', saveMealGap)
+    document.querySelector('#baby-meal-enabled').addEventListener('change', saveBabyMealEnabled)
+    document.querySelector('#baby-meal-gap-select')?.addEventListener('change', saveBabyMealGap)
     document.querySelector('#clear-recycle').addEventListener('click', () => confirmCleanup('recycle'))
     document.querySelector('#clear-suggestions').addEventListener('click', () => confirmCleanup('suggestions'))
     document.querySelector('#clear-plans').addEventListener('click', () => confirmCleanup('plans'))
@@ -1249,7 +1284,7 @@ function confirmCleanup(kind) {
     message.textContent = 'This permanently deletes all approved, rejected and withdrawn suggestions, including their comments and revision history. Submitted and returned suggestions are kept because they are still actionable. This cannot be undone.'
   } else {
     title.textContent = 'Clear Future Plans?'
-    message.textContent = "This permanently deletes every breakfast, lunch and dinner selection after today's date. Today's plan and all past plans are kept. This cannot be undone."
+    message.textContent = "This permanently deletes every breakfast, lunch, dinner and Baby Meal selection after today's date. Today's plan and all past plans are kept. This cannot be undone."
   }
 
   const onClose = async () => {

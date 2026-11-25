@@ -121,3 +121,6 @@ h2,h3,p { overflow-wrap:anywhere; }
 .ingredient-name { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .ingredient-leader { min-width: 1rem; border-bottom: 1.5px dotted var(--line); opacity: 0.65; transform: translateY(-0.1rem); }
 .ingredient-quantity { color: var(--muted); text-align: right; white-space: nowrap; }
+
+/* Baby Meal settings */
+.setting-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line)}.setting-toggle>span{display:grid;gap:4px}.setting-toggle input[role="switch"]{width:48px;min-width:48px;height:28px;min-height:28px;margin:0;accent-color:var(--brand)}#baby-meal-gap-control{display:grid;gap:6px}
