@@ -1110,7 +1110,17 @@ async function toggleCatalogDisclosure(event) {
     } finally {
       button.disabled = false
     }
-  }}
+  }
+
+  if (opening && (key === 'suggestions' || key === 'add-recipes')) {
+    requestAnimationFrame(() => {
+      button.closest('.catalog-section')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+      })
+    })
+  }
+}
 
 async function addMeal(event){
   event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Adding...')
