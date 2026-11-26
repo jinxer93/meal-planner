@@ -1264,17 +1264,16 @@ function renderSettingsContent(){
   const theme = savedTheme()
   return `
     <section class="settings-panel stack">
-      <h2>Theme</h2>
-      <select id="theme-select" aria-label="Theme">
+      <label class="settings-control-row" for="theme-select"><span>Theme</span><select id="theme-select" aria-label="Theme">
         <option value="system" ${theme === 'system' ? 'selected' : ''}>System</option>
         <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option>
         <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
-      </select>
+      </select></label>
     </section>
 	<section class="settings-panel stack">
 	  <div><h2>Meal Scheduling</h2><p class="muted">${isAdmin ? 'Minimum number of days before the same meal is permitted again:' : `Standard meals can be repeated after ${state.household.gap} days.`}</p></div>
-	  ${isAdmin ? `<label>Standard Meals<select id="meal-gap-select" aria-label="Standard meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label>
-	  <div id="baby-meal-gap-control" ${state.household.baby_meal_enabled ? '' : 'hidden'}><label>Baby Meals<select id="baby-meal-gap-select" aria-label="Baby Meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.baby_meal_gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label></div>
+	  ${isAdmin ? `<label class="settings-control-row" for="meal-gap-select"><span>Standard Meals</span><select id="meal-gap-select" aria-label="Standard meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label>
+	  <div id="baby-meal-gap-control" ${state.household.baby_meal_enabled ? '' : 'hidden'}><label class="settings-control-row" for="baby-meal-gap-select"><span>Baby Meals</span><select id="baby-meal-gap-select" aria-label="Baby Meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.baby_meal_gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label></div>
 	  <div class="setting-toggle"><label for="baby-meal-enabled">Enable Baby Meal</label><label class="ios-switch"><input id="baby-meal-enabled" type="checkbox" role="switch" aria-controls="baby-meal-gap-control" ${state.household.baby_meal_enabled ? 'checked' : ''}><span class="ios-switch-slider" aria-hidden="true"></span></label></div>` : `<p class="muted">Baby Meals ${state.household.baby_meal_enabled ? `can be repeated after ${state.household.baby_meal_gap} days.` : 'are disabled.'}</p>`}
 	</section>
     ${isAdmin ? `<section class="settings-panel stack">
