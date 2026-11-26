@@ -227,7 +227,7 @@ function renderShell() {
       <section id="view" class="stack" aria-live="polite"></section>
       <footer class="account-footer">
         <div class="account-details">
-          <h1 class="brand">${escapeHtml(state.household.name)}</h1>
+          <h1 class="brand">Meal Planner</h1>
           <div class="muted">${escapeHtml(state.membership.display_name)} · ${escapeHtml(state.membership.role)}</div>
         </div>
         <button id="footer-action" class="btn ghost small" type="button"></button>
@@ -251,7 +251,6 @@ function renderShell() {
 function updateFooterAction() {
   const button = document.querySelector('#footer-action')
   if (!button) return
-
   if (state.view === 'planner' && state.plannerDayCount < 8) {
     button.hidden = false
     button.disabled = false
@@ -259,16 +258,28 @@ function updateFooterAction() {
     button.onclick = showMorePlannerDays
     return
   }
-
-  button.hidden = false
-  button.textContent = 'Settings'
-  button.disabled = state.view === 'household'
-  button.onclick = async () => {
-    state.view = 'household'
-    await loadView()
+  if (state.view === 'planner') {
+    button.hidden = false
+    button.disabled = false
+    button.textContent = 'Settings'
+    button.onclick = openManageSettings
+    return
   }
+  button.hidden = true
+  button.disabled = false
+  button.textContent = ''
+  button.onclick = null
 }
-
+async function openManageSettings() {
+  state.view = 'catalog'
+  state.manageOpenSections.clear()
+  state.catalogOpenSections.clear()
+  state.manageOpenSections.add('settings')
+  await loadView()
+  requestAnimationFrame(() => {
+    document.querySelector('[data-manage-toggle="settings"]')?.closest('.catalog-section')?.scrollIntoView({ behavior:'smooth', block:'start' })
+  })
+}
 async function showMorePlannerDays(event) {
   const button = event.currentTarget
   const previousCount = state.plannerDayCount
@@ -335,8 +346,7 @@ async function loadView() {
 
   try {
     if (state.view === 'planner') await renderPlanner()
-    else if (state.view === 'catalog') await renderCatalog()
-    else await renderHousehold()
+    else await renderCatalog()
   } catch (error) {
     view.innerHTML = `<section class="card"><h2>Could not load</h2><p>${escapeHtml(errorMessage(error))}</p><button id="retry" class="btn">Retry</button></section>`
     document.querySelector('#retry')?.addEventListener('click', loadView)
@@ -633,7 +643,7 @@ async function renderSuggestionsSection(forceLoad = false) {
         </form>` : `
         <form id="inline-suggestion-form" class="grid2">
           <label>Meal name<input name="name" maxlength="64" autocomplete="off" required></label>
-          <label>Category<select name="category">${[...new Set([...enabledMealCategories(), s.category])].map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
+          <label>Category<select name="category">${enabledMealCategories().map(x => `<option value="${x}" ${x === rememberedCategory ? 'selected' : ''}>${titleCase(x)}</option>`).join('')}</select></label>
           <button class="btn" type="submit">Submit suggestion</button>
         </form>`}
     </div>
@@ -1045,12 +1055,13 @@ async function toggleManageDisclosure(e){const b=e.currentTarget,key=b.dataset.m
 async function renderCatalog() {
   await loadMeals()
   const isAdmin=state.membership.role==='admin'
-  document.querySelector('#view').innerHTML=`${renderManageDisclosure('recipes','Recipes','<div class="empty">Loading...</div>')}${renderManageDisclosure('meals','Meals',renderMealsCatalog(isAdmin))}<button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention?'':'hidden'}>Review Suggestions</button>`
+  document.querySelector('#view').innerHTML=`${renderManageDisclosure('recipes','Recipes','<div class="empty">Loading...</div>')}${renderManageDisclosure('meals','Meals',renderMealsCatalog(isAdmin))}${renderManageDisclosure('settings','Settings',renderSettingsContent())}<button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention?'':'hidden'}>Review Suggestions</button>`
   document.querySelectorAll('[data-manage-toggle]').forEach(b=>b.addEventListener('click',toggleManageDisclosure))
   document.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
   document.querySelector('#pending-suggestion-review')?.addEventListener('click',openPendingSuggestions)
   document.querySelectorAll('[data-recycle]').forEach(b=>b.addEventListener('click',toggleRecycle))
   document.querySelectorAll('[data-rename]').forEach(b=>b.addEventListener('click',renameMeal))
+  bindSettingsEvents()
   if(state.manageOpenSections.has('recipes'))await renderRecipesSection()
   if(state.manageOpenSections.has('meals')&&state.catalogOpenSections.has('suggestions'))await renderSuggestionsSection()
   startManagePreloads()
@@ -1210,10 +1221,10 @@ async function saveBabyMealEnabled(event) {
     toast(errorMessage(error), 'error')
   } finally { toggle.disabled = false }
 }
-async function renderHousehold(){
+function renderSettingsContent(){
   const isAdmin = state.membership.role === 'admin'
   const theme = savedTheme()
-  document.querySelector('#view').innerHTML=`
+  return `
     <section class="card stack">
       <h2>Theme</h2>
       <select id="theme-select" aria-label="Theme">
@@ -1261,22 +1272,21 @@ async function renderHousehold(){
         </div>
       </form>
     </dialog>`
-
-  document.querySelector('#theme-select').addEventListener('change', event => {
+}
+function bindSettingsEvents() {
+  const isAdmin = state.membership.role === 'admin'
+  document.querySelector('#theme-select')?.addEventListener('change', event => {
     saveTheme(event.currentTarget.value)
   })
-  document.querySelector('#household-sign-out').addEventListener('click', () => supabase.auth.signOut())
-
-  if (isAdmin) {
-    document.querySelector('#meal-gap-select').addEventListener('change', saveMealGap)
-    document.querySelector('#baby-meal-enabled').addEventListener('change', saveBabyMealEnabled)
-    document.querySelector('#baby-meal-gap-select')?.addEventListener('change', saveBabyMealGap)
-    document.querySelector('#clear-recycle').addEventListener('click', () => confirmCleanup('recycle'))
-    document.querySelector('#clear-suggestions').addEventListener('click', () => confirmCleanup('suggestions'))
-    document.querySelector('#clear-plans').addEventListener('click', () => confirmCleanup('plans'))
-  }
+  document.querySelector('#household-sign-out')?.addEventListener('click', () => supabase.auth.signOut())
+  if (!isAdmin) return
+  document.querySelector('#meal-gap-select')?.addEventListener('change', saveMealGap)
+  document.querySelector('#baby-meal-enabled')?.addEventListener('change', saveBabyMealEnabled)
+  document.querySelector('#baby-meal-gap-select')?.addEventListener('change', saveBabyMealGap)
+  document.querySelector('#clear-recycle')?.addEventListener('click', () => confirmCleanup('recycle'))
+  document.querySelector('#clear-suggestions')?.addEventListener('click', () => confirmCleanup('suggestions'))
+  document.querySelector('#clear-plans')?.addEventListener('click', () => confirmCleanup('plans'))
 }
-
 function confirmCleanup(kind) {
   const dialog = document.querySelector('#cleanup-dialog')
   const title = document.querySelector('#cleanup-title')
@@ -1318,7 +1328,8 @@ function confirmCleanup(kind) {
         }))
         toast(`Deleted ${count || 0} future plan selection(s).`)
       }
-      await renderHousehold()
+      state.manageOpenSections.add('settings')
+      await renderCatalog()
     } catch (error) {
       setBusy(yes, false)
       toast(errorMessage(error), 'error')
