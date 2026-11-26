@@ -1297,36 +1297,18 @@ end;
 $$;
 
 create or replace function public.restore_meal(requested_meal_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  meal_record public.meals%rowtype;
+returns void language plpgsql security definer set search_path='' as $$
+declare m public.meals%rowtype;
 begin
-  select * into meal_record
-  from public.meals
-  where id = requested_meal_id
-  for update;
-
-  if meal_record.id is null then
-    raise exception 'Meal not found';
-  end if;
-  if not public.is_household_admin(meal_record.household_id) then
-    raise exception 'Household admin access required';
-  end if;
-  if meal_record.is_active then
-    return;
-  end if;
-
-  update public.meals
-  set is_active = true,
-      recycled_at = null,
-      recycled_by = null
-  where id = meal_record.id;
-end;
-$$;
+  select * into m from public.meals where id=requested_meal_id for update;
+  if m.id is null then raise exception 'Meal not found'; end if;
+  if not public.is_household_admin(m.household_id) then raise exception 'Household admin access required'; end if;
+  if m.is_active then return; end if;
+  if m.category='baby_meal'::public.meal_category and not exists (
+    select 1 from public.households h where h.id=m.household_id and h.baby_meal_enabled
+  ) then raise exception 'Enable Baby Meal before restoring this meal'; end if;
+  update public.meals set is_active=true,recycled_at=null,recycled_by=null where id=m.id;
+end;$$;
 
 create or replace function public.recycle_recipe(requested_recipe_id uuid)
 returns void
@@ -1386,63 +1368,56 @@ begin
   where id = recipe_record.id;
 end;
 $$;
-create or replace function public.clear_recycle_bin(
-  requested_household_id uuid
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  deleted_selections integer := 0;
-  deleted_meal_suggestions integer := 0;
-  deleted_recipe_suggestions integer := 0;
-  deleted_meals integer := 0;
-  deleted_recipes integer := 0;
+create or replace function public.permanently_delete_meal(requested_meal_id uuid)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare m public.meals%rowtype; deleted_selections integer:=0; deleted_suggestions integer:=0;
 begin
-  if not public.is_household_admin(requested_household_id) then
-    raise exception 'Household admin access required';
+  select * into m from public.meals where id=requested_meal_id for update;
+  if m.id is null then raise exception 'Meal not found'; end if;
+  if not public.is_household_admin(m.household_id) then raise exception 'Household admin access required'; end if;
+  if m.is_active then raise exception 'Only a recycled meal can be permanently deleted'; end if;
+  delete from public.meal_selections s where s.household_id=m.household_id and s.meal_id=m.id;
+  get diagnostics deleted_selections=row_count;
+  delete from public.meal_suggestions s where s.household_id=m.household_id and s.approved_meal_id=m.id;
+  get diagnostics deleted_suggestions=row_count;
+  delete from public.meals where id=m.id;
+  return jsonb_build_object('id',m.id,'name',m.name,'selections',deleted_selections,'suggestions',deleted_suggestions);
+end;$$;
+create or replace function public.permanently_delete_recipe(requested_recipe_id uuid)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare r public.recipes%rowtype; deleted_suggestions integer:=0;
+begin
+  select * into r from public.recipes where id=requested_recipe_id for update;
+  if r.id is null then raise exception 'Recipe not found'; end if;
+  if not public.is_household_admin(r.household_id) then raise exception 'Household admin access required'; end if;
+  if r.is_active then raise exception 'Only a recycled recipe can be permanently deleted'; end if;
+  delete from public.recipe_suggestions s where s.household_id=r.household_id and s.approved_recipe_id=r.id;
+  get diagnostics deleted_suggestions=row_count;
+  delete from public.recipes where id=r.id;
+  return jsonb_build_object('id',r.id,'name',r.name,'suggestions',deleted_suggestions);
+end;$$;
+create function public.clear_recycle_bin(requested_household_id uuid,requested_scope text default 'all')
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare deleted_selections integer:=0; deleted_meal_suggestions integer:=0; deleted_recipe_suggestions integer:=0; deleted_meals integer:=0; deleted_recipes integer:=0;
+begin
+  if not public.is_household_admin(requested_household_id) then raise exception 'Household admin access required'; end if;
+  if requested_scope not in ('meals','recipes','all') then raise exception 'Recycle-bin scope must be meals, recipes or all'; end if;
+  if requested_scope in ('meals','all') then
+    delete from public.meal_selections ms using public.meals m where m.household_id=requested_household_id and not m.is_active and ms.household_id=m.household_id and ms.meal_id=m.id;
+    get diagnostics deleted_selections=row_count;
+    delete from public.meal_suggestions s using public.meals m where m.household_id=requested_household_id and not m.is_active and s.household_id=m.household_id and s.approved_meal_id=m.id;
+    get diagnostics deleted_meal_suggestions=row_count;
+    delete from public.meals m where m.household_id=requested_household_id and not m.is_active;
+    get diagnostics deleted_meals=row_count;
   end if;
-  delete from public.meal_selections ms
-  using public.meals m
-  where m.household_id = requested_household_id
-    and not m.is_active
-    and ms.household_id = m.household_id
-    and ms.meal_id = m.id;
-  get diagnostics deleted_selections = row_count;
-  delete from public.meal_suggestions s
-  using public.meals m
-  where m.household_id = requested_household_id
-    and not m.is_active
-    and s.household_id = m.household_id
-    and s.approved_meal_id = m.id;
-  get diagnostics deleted_meal_suggestions = row_count;
-  delete from public.recipe_suggestions s
-  using public.recipes r
-  where r.household_id = requested_household_id
-    and not r.is_active
-    and s.household_id = r.household_id
-    and s.approved_recipe_id = r.id;
-  get diagnostics deleted_recipe_suggestions = row_count;
-  delete from public.meals m
-  where m.household_id = requested_household_id
-    and not m.is_active;
-  get diagnostics deleted_meals = row_count;
-  delete from public.recipes r
-  where r.household_id = requested_household_id
-    and not r.is_active;
-  get diagnostics deleted_recipes = row_count;
-  return jsonb_build_object(
-    'meals', deleted_meals,
-    'recipes', deleted_recipes,
-    'selections', deleted_selections,
-    'meal_suggestions', deleted_meal_suggestions,
-    'recipe_suggestions', deleted_recipe_suggestions,
-    'suggestions', deleted_meal_suggestions + deleted_recipe_suggestions
-  );
-end;
-$$;
+  if requested_scope in ('recipes','all') then
+    delete from public.recipe_suggestions s using public.recipes r where r.household_id=requested_household_id and not r.is_active and s.household_id=r.household_id and s.approved_recipe_id=r.id;
+    get diagnostics deleted_recipe_suggestions=row_count;
+    delete from public.recipes r where r.household_id=requested_household_id and not r.is_active;
+    get diagnostics deleted_recipes=row_count;
+  end if;
+  return jsonb_build_object('scope',requested_scope,'meals',deleted_meals,'recipes',deleted_recipes,'selections',deleted_selections,'meal_suggestions',deleted_meal_suggestions,'recipe_suggestions',deleted_recipe_suggestions,'suggestions',deleted_meal_suggestions+deleted_recipe_suggestions);
+end;$$;
 create or replace function public.clear_suggestion_log(
   requested_household_id uuid
 )
@@ -1504,7 +1479,9 @@ revoke all on function public.recycle_meal(uuid) from public;
 revoke all on function public.restore_meal(uuid) from public;
 revoke all on function public.recycle_recipe(uuid) from public;
 revoke all on function public.restore_recipe(uuid) from public;
-revoke all on function public.clear_recycle_bin(uuid) from public;
+revoke all on function public.permanently_delete_meal(uuid) from public;
+revoke all on function public.permanently_delete_recipe(uuid) from public;
+revoke all on function public.clear_recycle_bin(uuid, text) from public;
 revoke all on function public.clear_suggestion_log(uuid) from public;
 revoke all on function public.clear_future_plans(uuid) from public;
 revoke all on function public.available_meals_for_range(uuid, date, integer) from public;
@@ -1525,7 +1502,9 @@ grant execute on function public.recycle_meal(uuid) to authenticated;
 grant execute on function public.restore_meal(uuid) to authenticated;
 grant execute on function public.recycle_recipe(uuid) to authenticated;
 grant execute on function public.restore_recipe(uuid) to authenticated;
-grant execute on function public.clear_recycle_bin(uuid) to authenticated;
+grant execute on function public.permanently_delete_meal(uuid) to authenticated;
+grant execute on function public.permanently_delete_recipe(uuid) to authenticated;
+grant execute on function public.clear_recycle_bin(uuid, text) to authenticated;
 grant execute on function public.clear_suggestion_log(uuid) to authenticated;
 grant execute on function public.clear_future_plans(uuid) to authenticated;
 grant execute on function public.available_meals_for_range(uuid, date, integer) to authenticated;

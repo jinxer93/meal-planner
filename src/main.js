@@ -5,6 +5,7 @@ import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 
 const app = document.querySelector('#app')
 const standardCategories = ['breakfast', 'lunch_gravy', 'lunch_dry', 'dinner']
+const allMealCategories = [...standardCategories, 'baby_meal']
 function enabledMealCategories() { return state.household?.baby_meal_enabled ? [...standardCategories, 'baby_meal'] : standardCategories }
 
 const state = {
@@ -36,7 +37,9 @@ const state = {
   suggestionsSectionLoaded: false,
   suggestionLoadPromise: null,
   suggestionsNeedAttention: false,
-  suggestionAttentionLoaded: false
+  suggestionAttentionLoaded: false,
+  recipeSearch: '',
+  mealSearch: ''
 }
 
 const categoryLabels = {
@@ -904,13 +907,35 @@ async function ensureRecipeSuggestions(force = false) {
 function startManagePreloads(){requestAnimationFrame(()=>{void Promise.allSettled([ensureRecipes(),ensureSuggestionData(),ensureRecipeSuggestions()])})}
 
 function renderManageDisclosure(key,label,content){const open=state.manageOpenSections.has(key);return `<section class="card catalog-section"><button class="catalog-section-heading" type="button" data-manage-toggle="${key}" aria-expanded="${open}"><h2>${escapeHtml(label)}</h2></button><div id="manage-${key}" class="catalog-section-content" ${open?'':'hidden'}>${content}</div></section>`}
-function renderMealsCatalog(isAdmin){return `${enabledMealCategories().map(c=>renderCatalogDisclosure(c,titleCase(c),renderMealCategory(c,isAdmin))).join('')}${renderCatalogDisclosure('suggestions','Add Meal','')}`}
-function renderRecipeList(){
- const admin=state.membership.role==='admin'
- const recipes=[...state.recipes].sort((a,b)=>a.is_active!==b.is_active?(a.is_active?-1:1):a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
- return `<div class="stack">${recipes.map(r=>`<section class="card catalog-section" data-recipe="${r.id}"><div class="recipe-title-row"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><button class="btn ghost small recipe-share-button share-button" type="button" data-share-recipe="${r.id}" aria-label="Share ${escapeHtml(r.name)}" title="Share"><svg class="share-icon share-icon--ios" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 10H5.5A1.5 1.5 0 0 0 4 11.5v7A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg><svg class="share-icon share-icon--android" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="2.5" fill="currentColor"></circle><circle cx="6" cy="12" r="2.5" fill="currentColor"></circle><circle cx="18" cy="19" r="2.5" fill="currentColor"></circle><path d="M8.2 10.8 15.8 6.3M8.2 13.2l7.6 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button></div><div class="catalog-section-content stack" hidden>${r.is_active ? '' : '<div class="muted">Inactive</div>'}<h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn ${r.is_active?'caution':'secondary'} small" type="button" data-recycle-recipe="${r.id}">${r.is_active?'Delete':'Restore'}</button></div>`:''}</div></section>`).join('')||'<div class="empty">No recipes saved.</div>'}</div>`
+function normaliseSearch(value){return String(value||'').trim().toLocaleLowerCase()}
+function renderMealsCatalog(isAdmin){
+ const deleted=state.meals.filter(m=>!m.is_active)
+ return `<input id="meal-search" class="catalog-search" type="search" value="${escapeHtml(state.mealSearch)}" placeholder="Search meals" aria-label="Search meals" autocomplete="off"><div id="meal-category-results" class="stack">${renderMealCategoryResults(isAdmin)}</div>${deleted.length?renderCatalogDisclosure('deleted-meals','Recently Deleted',renderDeletedMeals(deleted,isAdmin)):''}${renderCatalogDisclosure('suggestions','Add Meal','')}`
 }
-
+function renderMealCategoryResults(isAdmin){
+ const query=normaliseSearch(state.mealSearch)
+ const sections=enabledMealCategories().map(category=>{
+  const meals=state.meals.filter(m=>m.is_active&&m.category===category&&(!query||normaliseSearch(m.name).includes(query))).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
+  if(query&&!meals.length)return ''
+  return renderCatalogDisclosure(category,titleCase(category),renderMealRows(meals,isAdmin),Boolean(query))
+ }).join('')
+ return sections||`<div class="empty">No meals match “${escapeHtml(state.mealSearch.trim())}”.</div>`
+}
+function renderMealRows(meals,isAdmin){return `<div class="list">${meals.map(meal=>`<div class="list-item row space"><strong>${escapeHtml(meal.name)}</strong>${isAdmin?`<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn caution small" data-recycle="${meal.id}">Delete</button></div>`:''}</div>`).join('')||'<div class="empty">No meals saved.</div>'}</div>`}
+function renderDeletedMeals(meals,isAdmin){
+ const groups=allMealCategories.map(category=>{const rows=meals.filter(m=>m.category===category).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}));if(!rows.length)return '';return `<div class="deleted-group stack"><h3>${escapeHtml(titleCase(category))}</h3><div class="list">${rows.map(m=>`<div class="list-item row space"><strong>${escapeHtml(m.name)}</strong>${isAdmin?`<div class="row wrap"><button class="btn secondary small" data-restore-meal="${m.id}" ${category==='baby_meal'&&!state.household.baby_meal_enabled?'disabled title="Enable Baby Meal in Settings before restoring"':''}>Restore</button><button class="btn caution small" data-delete-meal="${m.id}">Delete</button></div>`:''}</div>`).join('')}</div></div>`}).join('')
+ return `${groups}${isAdmin?'<button class="btn caution recycle-delete-all" type="button" data-clear-recycle-scope="meals">Delete All Permanently</button>':''}`
+}
+function recipeMatchesSearch(recipe,query){const q=normaliseSearch(query);return !q||[recipe.name,recipe.ingredients,recipe.method,recipe.notes].some(v=>normaliseSearch(v).includes(q))}
+function renderRecipeCard(r){
+ const admin=state.membership.role==='admin'
+ return `<section class="card catalog-section" data-recipe="${r.id}"><div class="recipe-title-row"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><button class="btn ghost small recipe-share-button share-button" type="button" data-share-recipe="${r.id}" aria-label="Share ${escapeHtml(r.name)}" title="Share"><svg class="share-icon share-icon--ios" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 10H5.5A1.5 1.5 0 0 0 4 11.5v7A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg><svg class="share-icon share-icon--android" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="2.5" fill="currentColor"></circle><circle cx="6" cy="12" r="2.5" fill="currentColor"></circle><circle cx="18" cy="19" r="2.5" fill="currentColor"></circle><path d="M8.2 10.8 15.8 6.3M8.2 13.2l7.6 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button></div><div class="catalog-section-content stack" hidden><h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n','<br>')}</div>${r.notes?`<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n','<br>')}</div>`:''}${admin?`<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn caution small" type="button" data-recycle-recipe="${r.id}">Delete</button></div>`:''}</div></section>`
+}
+function renderRecipeList(){
+ const active=state.recipes.filter(r=>r.is_active&&recipeMatchesSearch(r,state.recipeSearch)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))
+ return `<div class="stack">${active.map(renderRecipeCard).join('')||(state.recipeSearch?`<div class="empty">No recipes match “${escapeHtml(state.recipeSearch.trim())}”.</div>`:'<div class="empty">No recipes saved.</div>')}</div>`
+}
+function renderDeletedRecipes(recipes,isAdmin){return `<div class="list">${recipes.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'})).map(r=>`<div class="list-item row space"><strong>${escapeHtml(r.name)}</strong>${isAdmin?`<div class="row wrap"><button class="btn secondary small" data-restore-recipe="${r.id}">Restore</button><button class="btn caution small" data-delete-recipe="${r.id}">Delete</button></div>`:''}</div>`).join('')}</div>${isAdmin?'<button class="btn caution recycle-delete-all" type="button" data-clear-recycle-scope="recipes">Delete All Permanently</button>':''}`}
 function renderIngredients(value) {
   const rows = String(value || '')
     .split(/\r?\n/)
@@ -1018,25 +1043,35 @@ async function saveRecipeEdit(event){
 }
 async function toggleRecipeRecycle(event){
  const recipe=state.recipes.find(r=>r.id===event.currentTarget.dataset.recycleRecipe)
- if(recipe.is_active&&!confirm(`Delete ${recipe.name}? It will remain available for restoration.`))return
+ if(!recipe||!await showConfirmDialog({title:'Move recipe to Recently Deleted?',message:`“${recipe.name}” can be restored later.`,confirmLabel:'Move to Recently Deleted'}))return
  const button=event.currentTarget
- setBusy(button,true,recipe.is_active?'Deleting...':'Restoring...')
- try{unwrap(await supabase.rpc(recipe.is_active?'recycle_recipe':'restore_recipe',{requested_recipe_id:recipe.id}));state.recipesLoaded=false;toast(recipe.is_active?'Moved to recycle bin.':'Recipe restored.');await renderRecipesSection(true)}
+ setBusy(button,true,'Deleting...')
+ try{unwrap(await supabase.rpc('recycle_recipe',{requested_recipe_id:recipe.id}));state.recipesLoaded=false;toast('Moved to Recently Deleted.');await renderRecipesSection(true)}
  catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
 }
 
 async function renderRecipesSection(force=false){
  const c=document.querySelector('#manage-recipes'); if(!c)return
  await ensureRecipes(force)
- c.innerHTML=`${renderRecipeList()}${renderCatalogDisclosure('add-recipes','Add Recipe','')}`
+ const deleted=state.recipes.filter(r=>!r.is_active)
+ c.innerHTML=`<input id="recipe-search" class="catalog-search" type="search" value="${escapeHtml(state.recipeSearch)}" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off"><div id="recipe-search-results">${renderRecipeList()}</div>${deleted.length?renderCatalogDisclosure('deleted-recipes','Recently Deleted',renderDeletedRecipes(deleted,state.membership.role==='admin')):''}${renderCatalogDisclosure('add-recipes','Add Recipe','')}`
+ bindRecipeCatalogEvents(c)
+ if(state.catalogOpenSections.has('add-recipes'))await renderRecipeAddSection(force)
+}
+function bindRecipeCatalogEvents(c){
+ c.querySelector('#recipe-search')?.addEventListener('input',event=>{state.recipeSearch=event.currentTarget.value;const results=c.querySelector('#recipe-search-results');if(results)results.innerHTML=renderRecipeList();bindRecipeItemEvents(c)})
+ c.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
+ c.querySelectorAll('[data-restore-recipe]').forEach(b=>b.addEventListener('click',restoreDeletedRecipe))
+ c.querySelectorAll('[data-delete-recipe]').forEach(b=>b.addEventListener('click',permanentlyDeleteRecipe))
+ c.querySelectorAll('[data-clear-recycle-scope]').forEach(b=>b.addEventListener('click',confirmScopedRecycleClear))
+ bindRecipeItemEvents(c)
+}
+function bindRecipeItemEvents(c){
  c.querySelectorAll('[data-recipe-toggle]').forEach(b=>b.addEventListener('click',toggleRecipeDisclosure))
  c.querySelectorAll('[data-share-recipe]').forEach(b=>b.addEventListener('click',shareRecipe))
  c.querySelectorAll('[data-edit-recipe]').forEach(b=>b.addEventListener('click',editRecipe))
  c.querySelectorAll('[data-recycle-recipe]').forEach(b=>b.addEventListener('click',toggleRecipeRecycle))
- c.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
- if(state.catalogOpenSections.has('add-recipes'))await renderRecipeAddSection(force)
 }
-
 async function renderRecipeAddSection(force=false){
  const c=document.querySelector('#catalog-section-add-recipes'); if(!c)return; const admin=state.membership.role==='admin'
  await ensureRecipeSuggestions(force)
@@ -1057,10 +1092,9 @@ async function renderCatalog() {
   const isAdmin=state.membership.role==='admin'
   document.querySelector('#view').innerHTML=`${renderManageDisclosure('recipes','Recipes','<div class="empty">Loading...</div>')}${renderManageDisclosure('meals','Meals',renderMealsCatalog(isAdmin))}${renderManageDisclosure('settings','Settings',renderSettingsContent())}<button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention?'':'hidden'}>Review Suggestions</button>`
   document.querySelectorAll('[data-manage-toggle]').forEach(b=>b.addEventListener('click',toggleManageDisclosure))
-  document.querySelectorAll('[data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
+  document.querySelectorAll('#manage-recipes [data-catalog-toggle]').forEach(b=>b.addEventListener('click',toggleCatalogDisclosure))
   document.querySelector('#pending-suggestion-review')?.addEventListener('click',openPendingSuggestions)
-  document.querySelectorAll('[data-recycle]').forEach(b=>b.addEventListener('click',toggleRecycle))
-  document.querySelectorAll('[data-rename]').forEach(b=>b.addEventListener('click',renameMeal))
+  bindMealsCatalogEvents()
   bindSettingsEvents()
   if(state.manageOpenSections.has('recipes'))await renderRecipesSection()
   if(state.manageOpenSections.has('meals')&&state.catalogOpenSections.has('suggestions'))await renderSuggestionsSection()
@@ -1074,32 +1108,30 @@ async function openPendingSuggestions(){
   else {state.manageOpenSections.add('recipes');state.catalogOpenSections.add('add-recipes');await renderCatalog();document.querySelector('#recipe-suggestion-history')?.scrollIntoView({behavior:'smooth',block:'start'})}
 }
 
-function renderCatalogDisclosure(key, label, content) {
-  const isOpen = state.catalogOpenSections.has(key)
+function renderCatalogDisclosure(key, label, content, forceOpen = false) {
+  const isOpen = forceOpen || state.catalogOpenSections.has(key)
   return `<section class="card catalog-section">
     <button class="catalog-section-heading" type="button" data-catalog-toggle="${key}" aria-expanded="${isOpen}"><h2>${escapeHtml(label)}</h2></button>
     <div id="${key === 'suggestions' ? 'suggestions-section-content' : `catalog-section-${key}`}" class="catalog-section-content" ${isOpen ? '' : 'hidden'}>${content}</div>
   </section>`
 }
 
-function renderMealCategory(category, isAdmin) {
-  const meals = state.meals
-    .filter(meal => meal.category === category)
-    .sort((left, right) => {
-      if (left.is_active !== right.is_active) {
-        return left.is_active ? -1 : 1
-      }
-
-      return left.name.localeCompare(right.name, undefined, {
-        sensitivity: 'base'
-      })
-    })
-  return `<div class="list">
-    ${meals.map(meal => `<div class="list-item row space"><div><strong>${escapeHtml(meal.name)}</strong><br><span class="muted">${meal.is_active ? 'Active' : 'Inactive'}</span></div>
-      ${isAdmin ? `<div class="row wrap"><button class="btn ghost small" data-rename="${meal.id}">Rename</button><button class="btn ${meal.is_active ? 'caution' : 'secondary'} small" data-recycle="${meal.id}">${meal.is_active ? 'Delete' : 'Restore'}</button></div>` : ''}</div>`).join('') || '<div class="empty">No meals saved.</div>'}
-  </div>`
+function renderMealCategory(category,isAdmin){const meals=state.meals.filter(m=>m.is_active&&m.category===category).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}));return renderMealRows(meals,isAdmin)}
+function bindMealsCatalogEvents(){
+ const root=document.querySelector('#manage-meals');if(!root)return
+ root.querySelector('#meal-search')?.addEventListener('input',event=>{state.mealSearch=event.currentTarget.value;const results=root.querySelector('#meal-category-results');if(results)results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)})
+ bindMealCategoryEvents(root)
+ root.querySelectorAll('[data-restore-meal]').forEach(b=>b.addEventListener('click',restoreDeletedMeal))
+ root.querySelectorAll('[data-delete-meal]').forEach(b=>b.addEventListener('click',permanentlyDeleteMeal))
+ root.querySelectorAll('[data-clear-recycle-scope]').forEach(b=>b.addEventListener('click',confirmScopedRecycleClear))
 }
-
+function bindMealCategoryEvents(root){root.querySelectorAll('[data-catalog-toggle]').forEach(b=>{if(!b.dataset.bound){b.addEventListener('click',toggleCatalogDisclosure);b.dataset.bound='1'}});root.querySelectorAll('[data-recycle]').forEach(b=>{if(!b.dataset.bound){b.addEventListener('click',toggleRecycle);b.dataset.bound='1'}});root.querySelectorAll('[data-rename]').forEach(b=>{if(!b.dataset.bound){b.addEventListener('click',renameMeal);b.dataset.bound='1'}})}
+async function restoreDeletedMeal(event){const id=event.currentTarget.dataset.restoreMeal;const meal=state.meals.find(m=>m.id===id);if(meal?.category==='baby_meal'&&!state.household.baby_meal_enabled){toast('Enable Baby Meal in Settings before restoring.','error');return}try{unwrap(await supabase.rpc('restore_meal',{requested_meal_id:id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal restored.');await renderCatalog()}catch(error){toast(errorMessage(error),'error')}}
+async function restoreDeletedRecipe(event){try{unwrap(await supabase.rpc('restore_recipe',{requested_recipe_id:event.currentTarget.dataset.restoreRecipe}));state.recipesLoaded=false;toast('Recipe restored.');await renderRecipesSection(true)}catch(error){toast(errorMessage(error),'error')}}
+function showConfirmDialog({title,message,confirmLabel='Delete Permanently',confirmClass='btn danger'}){return new Promise(resolve=>{const d=document.createElement('dialog');d.className='confirm-dialog';d.innerHTML=`<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`;document.body.appendChild(d);d.addEventListener('close',()=>{const ok=d.returnValue==='confirm';d.remove();resolve(ok)},{once:true});d.showModal()})}
+async function permanentlyDeleteMeal(event){const id=event.currentTarget.dataset.deleteMeal;const item=state.meals.find(m=>m.id===id);if(!item||!await showConfirmDialog({title:'Permanently delete meal?',message:`“${item.name}” and linked historical records will be removed. This cannot be undone.`}))return;try{unwrap(await supabase.rpc('permanently_delete_meal',{requested_meal_id:id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal permanently deleted.');await renderCatalog()}catch(error){toast(errorMessage(error),'error')}}
+async function permanentlyDeleteRecipe(event){const id=event.currentTarget.dataset.deleteRecipe;const item=state.recipes.find(r=>r.id===id);if(!item||!await showConfirmDialog({title:'Permanently delete recipe?',message:`“${item.name}” and linked suggestion records will be removed. This cannot be undone.`}))return;try{unwrap(await supabase.rpc('permanently_delete_recipe',{requested_recipe_id:id}));state.recipesLoaded=false;toast('Recipe permanently deleted.');await renderRecipesSection(true)}catch(error){toast(errorMessage(error),'error')}}
+async function confirmScopedRecycleClear(event){const scope=event.currentTarget.dataset.clearRecycleScope;const count=scope==='meals'?state.meals.filter(m=>!m.is_active).length:state.recipes.filter(r=>!r.is_active).length;if(!await showConfirmDialog({title:`Delete all recycled ${scope}?`,message:`This permanently removes ${count} recycled ${scope} and linked records. This cannot be undone.`,confirmLabel:'Delete All Permanently'}))return;try{const result=unwrap(await supabase.rpc('clear_recycle_bin',{requested_household_id:state.household.id,requested_scope:scope}));state.mealsLoaded=false;state.recipesLoaded=false;clearPlannerCache();toast(`Deleted ${result[scope]||0} recycled ${scope}.`);if(scope==='recipes')await renderRecipesSection(true);else await renderCatalog()}catch(error){toast(errorMessage(error),'error')}}
 async function toggleCatalogDisclosure(event) {
   const button = event.currentTarget
   const key = button.dataset.catalogToggle
@@ -1144,7 +1176,8 @@ async function addMeal(event){
 
 async function toggleRecycle(event){
   const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.recycle)
-  try{unwrap(await supabase.rpc(meal.is_active?'recycle_meal':'restore_meal',{requested_meal_id:meal.id}));state.mealsLoaded=false;clearPlannerCache();toast(meal.is_active?'Moved to recycle bin.':'Meal restored.');await renderCatalog()}
+  if(!meal||!await showConfirmDialog({title:'Move meal to Recently Deleted?',message:`“${meal.name}” can be restored later.`,confirmLabel:'Move to Recently Deleted'}))return
+  try{unwrap(await supabase.rpc('recycle_meal',{requested_meal_id:meal.id}));state.mealsLoaded=false;clearPlannerCache();toast('Moved to Recently Deleted.');await renderCatalog()}
   catch(error){toast(errorMessage(error),'error')}
 }
 
@@ -1201,7 +1234,12 @@ async function saveBabyMealEnabled(event) {
   const enabled = toggle.checked
   const gapControl = document.querySelector('#baby-meal-gap-control')
   if (previousEnabled && !enabled) {
-    const confirmed = window.confirm( 'Disable Baby Meal?\n\nBaby Meals will be hidden from Planner and Meal catalog. Existing Baby Meal records and selections will remain saved.')
+    const confirmed = await showConfirmDialog({
+      title: 'Disable Baby Meal?',
+      message: 'Baby Meals will be hidden from Planner and Meal catalog. Existing Baby Meal records and selections will remain saved.',
+      confirmLabel: 'Disable',
+      confirmClass: 'btn caution small'
+    })
     if (!confirmed) {
       toggle.checked = true
       return
@@ -1225,7 +1263,7 @@ function renderSettingsContent(){
   const isAdmin = state.membership.role === 'admin'
   const theme = savedTheme()
   return `
-    <section class="card stack">
+    <section class="settings-panel stack">
       <h2>Theme</h2>
       <select id="theme-select" aria-label="Theme">
         <option value="system" ${theme === 'system' ? 'selected' : ''}>System</option>
@@ -1233,13 +1271,13 @@ function renderSettingsContent(){
         <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
       </select>
     </section>
-	<section class="card stack">
+	<section class="settings-panel stack">
 	  <div><h2>Meal Scheduling</h2><p class="muted">${isAdmin ? 'Minimum number of days before the same meal is permitted again:' : `Standard meals can be repeated after ${state.household.gap} days.`}</p></div>
 	  ${isAdmin ? `<label>Standard Meals<select id="meal-gap-select" aria-label="Standard meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label>
 	  <div id="baby-meal-gap-control" ${state.household.baby_meal_enabled ? '' : 'hidden'}><label>Baby Meals<select id="baby-meal-gap-select" aria-label="Baby Meal repeat rule">${Array.from({ length: 14 }, (_, gap) => `<option value="${gap}" ${gap === state.household.baby_meal_gap ? 'selected' : ''}>${gap}</option>`).join('')}</select></label></div>
 	  <div class="setting-toggle"><label for="baby-meal-enabled">Enable Baby Meal</label><label class="ios-switch"><input id="baby-meal-enabled" type="checkbox" role="switch" aria-controls="baby-meal-gap-control" ${state.household.baby_meal_enabled ? 'checked' : ''}><span class="ios-switch-slider" aria-hidden="true"></span></label></div>` : `<p class="muted">Baby Meals ${state.household.baby_meal_enabled ? `can be repeated after ${state.household.baby_meal_gap} days.` : 'are disabled.'}</p>`}
 	</section>
-    ${isAdmin ? `<section class="card stack">
+    ${isAdmin ? `<section class="settings-panel stack">
       <div><h2>Housekeeping</h2></div>
       <div class="cleanup-action">
         <div><strong>Future plans</strong><p class="muted">Permanently remove all future meal selections. Today's plan is kept.</p></div>
@@ -1256,7 +1294,7 @@ function renderSettingsContent(){
         <button id="clear-suggestions" class="btn ghost" type="button">Clear Suggestion Log</button>
       </div>
     </section>` : ''}
-    <section class="card stack"><h2>${escapeHtml(state.household.name)}</h2>
+    <section class="settings-panel stack"><h2>${escapeHtml(state.household.name)}</h2>
       <div><strong>${state.members.length} members</strong></div>
       <div class="list">${state.members.map(m=>`<div class="list-item row space"><span>${escapeHtml(m.display_name)}</span><span class="badge">${escapeHtml(m.role)}</span></div>`).join('')}</div>
       <div class="notice">For this initial release, account management is handled exclusively through the backend.</div>
@@ -1311,7 +1349,8 @@ function confirmCleanup(kind) {
     try {
       if (kind === 'recycle') {
         const result = unwrap(await supabase.rpc('clear_recycle_bin', {
-          requested_household_id: state.household.id
+          requested_household_id: state.household.id,
+          requested_scope: 'all'
         }))
         state.mealsLoaded = false
         state.recipesLoaded = false
