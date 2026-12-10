@@ -1391,4 +1391,3 @@ alter default privileges for role postgres in schema public
 
 
 commit;
-
