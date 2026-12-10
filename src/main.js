@@ -854,6 +854,30 @@ function restoreSuggestionPosition(suggestionId, action, previousTop) {
   })
 }
 
+function captureViewport(anchorSelector) {
+  const anchor = document.querySelector(anchorSelector)
+  return {
+    anchorSelector,
+    anchorTop: anchor?.getBoundingClientRect().top ?? null,
+    scrollY: window.scrollY
+  }
+}
+
+function restoreViewport(ctx, focusSelector) {
+  requestAnimationFrame(() => {
+    const anchor = ctx.anchorSelector ? document.querySelector(ctx.anchorSelector) : null
+    if (anchor && ctx.anchorTop != null) {
+      const delta = anchor.getBoundingClientRect().top - ctx.anchorTop
+      if (delta) window.scrollBy({ top: delta, left: 0, behavior: 'auto' })
+    } else {
+      window.scrollTo({ top: ctx.scrollY, behavior: 'auto' })
+    }
+    if (focusSelector) {
+      document.querySelector(focusSelector)?.focus({ preventScroll: true })
+    }
+  })
+}
+
 function showSuggestionEdit(s) {
   const returnTop = document.querySelector(`[data-suggestion="${s.id}"]`)?.getBoundingClientRect().top ?? 0
   const returned=s.status==='returned'
@@ -915,8 +939,21 @@ function showAdminReview(s) {
     confirmButton.className=decision==='reject'?'btn danger':'btn secondary';reason.focus()
   }))
   form.addEventListener('submit',async event=>{
-    event.preventDefault();const data=new FormData(form),button=event.submitter;setBusy(button,true,'Approving...')
-    try{unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:String(data.get('name')).trim(),approved_category:data.get('category')}));state.mealsLoaded=false;clearPlannerCache();toast('Meal approved.');await renderSuggestionsSection(true)}
+    event.preventDefault();const data=new FormData(form),button=event.submitter;const viewport=captureViewport('[data-catalog-toggle="suggestions"]');setBusy(button,true,'Approving...')
+    try{
+      const approvedName=String(data.get('name')).trim()
+      const approvedCategory=data.get('category')
+      const newMealId=unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:approvedName,approved_category:approvedCategory}))
+      state.meals.push({id:newMealId,household_id:state.household.id,category:approvedCategory,name:approvedName,is_active:true,recycled_at:null,created_at:new Date().toISOString(),updated_at:new Date().toISOString()})
+      state.mealsLoaded=true
+      clearPlannerCache()
+      toast('Meal approved.')
+      await renderSuggestionsSection(true)
+      const root=document.querySelector('#manage-meals')
+      const results=root?.querySelector('#meal-category-results')
+      if(root&&results){results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)}
+      restoreViewport(viewport,'[data-catalog-toggle="suggestions"]')
+    }
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
   confirmButton.addEventListener('click',async()=>{
@@ -1236,9 +1273,28 @@ async function toggleCatalogDisclosure(event) {
 }
 
 async function addMeal(event){
-  event.preventDefault();const form=new FormData(event.currentTarget);const button=event.submitter;setBusy(button,true,'Adding...')
-  try{const category=String(form.get('category'));sessionStorage.setItem('mealPlannerMealCategory',category);unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal added.');await renderSuggestionsSection()}
-  catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
+  event.preventDefault()
+  const viewport=captureViewport('#meal-form')
+  const form=new FormData(event.currentTarget)
+  const button=event.submitter
+  const nameInput=document.querySelector('#meal-form input[name="name"]')
+  setBusy(button,true,'Adding...')
+  try{
+    const category=String(form.get('category'))
+    sessionStorage.setItem('mealPlannerMealCategory',category)
+    const inserted=unwrap(await supabase.from('meals').insert({household_id:state.household.id,category,name:String(form.get('name')).trim(),created_by:state.user.id}).select('id,household_id,category,name,is_active,recycled_at,created_at,updated_at').single())
+    state.meals.push(inserted)
+    state.mealsLoaded=true
+    clearPlannerCache()
+    toast('Meal added.')
+    if(nameInput){nameInput.value='';nameInput.focus()}
+    const root=document.querySelector('#manage-meals')
+    const results=root?.querySelector('#meal-category-results')
+    if(root&&results){results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)}
+    restoreViewport(viewport)
+  }
+  catch(error){toast(errorMessage(error),'error')}
+  finally{setBusy(button,false)}
 }
 
 async function toggleRecycle(event){
@@ -1250,9 +1306,30 @@ async function toggleRecycle(event){
 
 async function renameMeal(event){
   const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.rename)
+  if(!meal)return
   const name=prompt('Meal name',meal.name)
   if(name===null)return
-  try{unwrap(await supabase.from('meals').update({name:name.trim()}).eq('id',meal.id).eq('household_id',state.household.id));state.mealsLoaded=false;clearPlannerCache();toast('Meal renamed.');await renderCatalog()}
+  const trimmed=name.trim()
+  if(!trimmed||trimmed.length>64){toast('Meal name must be 1-64 characters.','error');return}
+  const previousTop=event.currentTarget.closest('.list-item')?.getBoundingClientRect().top??null
+  try{
+    const updated=unwrap(await supabase.from('meals').update({name:trimmed}).eq('id',meal.id).eq('household_id',state.household.id).select('id,name,updated_at').single())
+    meal.name=updated.name
+    meal.updated_at=updated.updated_at
+    clearPlannerCache()
+    toast('Meal renamed.')
+    const root=document.querySelector('#manage-meals')
+    const results=root?.querySelector('#meal-category-results')
+    if(root&&results){results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)}
+    requestAnimationFrame(()=>{
+      const button=document.querySelector(`[data-rename="${meal.id}"]`)
+      if(button&&previousTop!=null){
+        const delta=button.getBoundingClientRect().top-previousTop
+        if(delta)window.scrollBy({top:delta,left:0,behavior:'auto'})
+        button.focus({preventScroll:true})
+      }
+    })
+  }
   catch(error){toast(errorMessage(error),'error')}
 }
 
