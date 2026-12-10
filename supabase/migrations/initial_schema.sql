@@ -1459,7 +1459,8 @@ begin
 end;
 $$;
 create or replace function public.clear_future_plans(
-  requested_household_id uuid
+  requested_household_id uuid,
+  requested_today date default null
 )
 returns integer
 language plpgsql
@@ -1475,7 +1476,7 @@ begin
 
   delete from public.meal_selections ms
   where ms.household_id = requested_household_id
-    and ms.service_date > current_date;
+    and ms.service_date > coalesce(requested_today, current_date);
   get diagnostics deleted_count = row_count;
   return deleted_count;
 end;
@@ -1503,7 +1504,7 @@ revoke all on function public.permanently_delete_meal(uuid) from public;
 revoke all on function public.permanently_delete_recipe(uuid) from public;
 revoke all on function public.clear_recycle_bin(uuid, text) from public;
 revoke all on function public.clear_suggestion_log(uuid) from public;
-revoke all on function public.clear_future_plans(uuid) from public;
+revoke all on function public.clear_future_plans(uuid, date) from public;
 revoke all on function public.available_meals_for_range(uuid, date, integer) from public;
 revoke all on function public.get_meal_planner_range(uuid, date, integer) from public;
 revoke all on function public.get_meal_planner_bootstrap(date, integer) from public;
@@ -1526,7 +1527,7 @@ grant execute on function public.permanently_delete_meal(uuid) to authenticated;
 grant execute on function public.permanently_delete_recipe(uuid) to authenticated;
 grant execute on function public.clear_recycle_bin(uuid, text) to authenticated;
 grant execute on function public.clear_suggestion_log(uuid) to authenticated;
-grant execute on function public.clear_future_plans(uuid) to authenticated;
+grant execute on function public.clear_future_plans(uuid, date) to authenticated;
 grant execute on function public.available_meals_for_range(uuid, date, integer) to authenticated;
 grant execute on function public.get_meal_planner_range(uuid, date, integer) to authenticated;
 grant execute on function public.get_meal_planner_bootstrap(date, integer) to authenticated;

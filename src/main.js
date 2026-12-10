@@ -1429,7 +1429,8 @@ function confirmCleanup(kind) {
         toast(`Deleted ${count || 0} suggestion log item(s).`)
       } else {
         const count = unwrap(await supabase.rpc('clear_future_plans', {
-          requested_household_id: state.household.id
+          requested_household_id: state.household.id,
+          requested_today: localISO()
         }))
         toast(`Deleted ${count || 0} future plan selection(s).`)
       }
