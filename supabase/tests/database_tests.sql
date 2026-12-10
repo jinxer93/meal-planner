@@ -76,9 +76,9 @@ where p.pronamespace = 'public'::regnamespace
 order by p.proname, args;
 
 -- Expected:
---   available_meals, available_meals_for_range, get_meal_planner_range,
---   get_meal_planner_bootstrap and clear_future_plans are security invoker
---   (false); workflow/admin RPCs are security definer (true).
+--   available_meals and available_meals_for_range are security invoker (false);
+--   get_meal_planner_range, get_meal_planner_bootstrap, clear_future_plans and
+--   the workflow/admin RPCs are security definer (true).
 --   clear_future_plans has (uuid, date) and always uses the supplied local date
 --   for the "today" boundary.
 

@@ -1154,7 +1154,6 @@ function renderCatalogDisclosure(key, label, content, forceOpen = false) {
   </section>`
 }
 
-function renderMealCategory(category,isAdmin){const meals=state.meals.filter(m=>m.is_active&&m.category===category).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}));return renderMealRows(meals,isAdmin)}
 function bindMealsCatalogEvents(){
  const root=document.querySelector('#manage-meals');if(!root)return
  root.querySelector('#meal-search')?.addEventListener('input',event=>{state.mealSearch=event.currentTarget.value;const results=root.querySelector('#meal-category-results');if(results)results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)})
