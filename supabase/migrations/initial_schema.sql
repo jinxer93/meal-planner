@@ -1205,13 +1205,24 @@ end;$$;
 
 create or replace function public.approve_recipe_suggestion(requested_suggestion_id uuid,approved_name text,approved_ingredients text,approved_method text,approved_notes text default null)
 returns uuid language plpgsql security definer set search_path='' as $$
-declare r public.recipe_suggestions%rowtype; new_id uuid; n text:=trim(approved_name); i text:=trim(approved_ingredients); m text:=trim(approved_method); x text:=nullif(trim(approved_notes),'');
+declare r public.recipe_suggestions%rowtype; new_id uuid; n text:=trim(approved_name); i text:=trim(approved_ingredients); m text:=trim(approved_method); x text:=nullif(trim(approved_notes),''); final_revision integer; admin_changed boolean;
 begin
+ if n='' or length(n)>64 then raise exception 'Recipe name must be 1-64 characters'; end if;
+ if i='' or length(i)>4000 then raise exception 'Ingredients must be 1-4000 characters'; end if;
+ if m='' or length(m)>8000 then raise exception 'Method must be 1-8000 characters'; end if;
+ if x is not null and length(x)>2000 then raise exception 'Notes must not exceed 2000 characters'; end if;
  select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
  if r.id is null then raise exception 'Suggestion not found'; end if;
  if not public.is_household_admin(r.household_id) or r.status<>'submitted' then raise exception 'Recipe suggestion cannot be approved'; end if;
+ admin_changed := n is distinct from r.name or i is distinct from r.ingredients or m is distinct from r.method or x is distinct from r.notes;
+ final_revision := r.revision;
+ if admin_changed then
+   final_revision := final_revision + 1;
+   insert into public.recipe_suggestion_revisions(household_id,suggestion_id,revision,name,ingredients,method,notes,changed_by,change_kind)
+   values(r.household_id,r.id,final_revision,n,i,m,x,(select auth.uid()),'admin_edit_approve');
+ end if;
  insert into public.recipes(household_id,name,ingredients,method,notes,created_by) values(r.household_id,n,i,m,x,(select auth.uid())) returning id into new_id;
- update public.recipe_suggestions set name=n,ingredients=i,method=m,notes=x,status='approved',approved_recipe_id=new_id,reviewed_by=(select auth.uid()),reviewed_at=now() where id=r.id;
+ update public.recipe_suggestions set name=n,ingredients=i,method=m,notes=x,status='approved',revision=final_revision,approved_recipe_id=new_id,reviewed_by=(select auth.uid()),reviewed_at=now() where id=r.id;
  return new_id;
 end;$$;
 
