@@ -79,11 +79,12 @@ No local PostgreSQL installation is necessary.
 
 1. Sign in to the Supabase Dashboard.
 2. Open your project, then **SQL Editor**.
-3. Open `supabase\migrations\initial_schema.sql` in Notepad or VS Code.
+3. Open `supabase\migrations\20261210000000_baseline.sql` in Notepad or VS Code.
 4. Copy all SQL into the SQL Editor and run it once on a fresh project.
+   For an existing database, do not run the baseline; apply only the files under `supabase\upgrades\`.
 5. Create the two users under **Authentication > Users**.
 6. Copy their UUIDs.
-7. Edit and run the commented bootstrap SQL at the bottom of the migration.
+7. Edit and run the bootstrap query in `README.md` section 2. It is not stored at the bottom of the migration.
 8. Disable public sign-up after the two accounts exist.
 
 ## Dependency list
