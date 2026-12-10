@@ -1,5 +1,5 @@
 import './styles.css'
-import { supabase, unwrap } from './supabase.js'
+import { supabase, supabaseConfigError, unwrap } from './supabase.js'
 import { localISO, daysFrom, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 
@@ -1447,13 +1447,22 @@ function confirmCleanup(kind) {
 }
 
 function renderFatal(error){
-  app.innerHTML=`<main class="auth"><section class="card stack"><h1>Setup required</h1><p>${escapeHtml(errorMessage(error))}</p><button id="sign-out" class="btn ghost">Sign out</button></section></main>`
-  document.querySelector('#sign-out').addEventListener('click',()=>supabase.auth.signOut())
+  const canRetry = Boolean(supabase) && Boolean(state.session)
+  app.innerHTML=`<main class="auth"><section class="card stack"><h1>Setup required</h1><p>${escapeHtml(errorMessage(error))}</p><div class="row wrap">${canRetry?'<button id="retry" class="btn secondary">Retry</button>':''}<button id="sign-out" class="btn ghost">Sign out</button></div></section></main>`
+  document.querySelector('#retry')?.addEventListener('click', event => {
+    setBusy(event.currentTarget, true, 'Retrying...')
+    acceptSession(state.session)
+  })
+  document.querySelector('#sign-out').addEventListener('click',()=>supabase?.auth.signOut())
 }
 
-try {
-  init()
-} catch (error) {
-  renderFatal(error)
+if (supabaseConfigError) {
+  renderFatal(new Error(supabaseConfigError))
+} else {
+  try {
+    init()
+  } catch (error) {
+    renderFatal(error)
+  }
 }
 
