@@ -475,7 +475,14 @@ function populatePlannerOptions(availableRows) {
   document.querySelectorAll('.meal-select').forEach(select => {
     const { date, category } = select.dataset
     const current = currentSelection(date, category)
-    const rows = rowsBySlot.get(`${date}:${category}`) || []
+    const rows = [...(rowsBySlot.get(`${date}:${category}`) || [])]
+
+    if (current && !rows.some(row => row.meal_id === current.meal_id)) {
+      rows.push({ meal_id: current.meal_id, meal_name: mealName(current.meal_id) })
+    }
+    rows.sort((left, right) =>
+      left.meal_name.localeCompare(right.meal_name, undefined, { sensitivity: 'base' })
+    )
 
     select.innerHTML = '<option value=""></option>' + rows.map(row =>
       `<option value="${row.meal_id}" ${row.meal_id === current?.meal_id ? 'selected' : ''}>${escapeHtml(row.meal_name)}</option>`
