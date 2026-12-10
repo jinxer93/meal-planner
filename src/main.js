@@ -11,6 +11,8 @@ function enabledMealCategories() { return state.household?.baby_meal_enabled ? [
 const state = {
   session: null,
   user: null,
+  loadedUserId: null,
+  authEpoch: 0,
   household: null,
   membership: null,
   members: [],
@@ -116,9 +118,44 @@ function init() {
   )
 }
 
+function resetAppData() {
+  state.authEpoch += 1
+  state.household = null
+  state.membership = null
+  state.members = []
+  state.meals = []
+  state.mealsLoaded = false
+  state.recipes = []
+  state.recipesLoaded = false
+  state.recipeLoadPromise = null
+  state.recipeSuggestions = []
+  state.recipeComments = []
+  state.recipeRevisions = []
+  state.recipeSuggestionsLoaded = false
+  state.recipeSuggestionLoadPromise = null
+  state.manageOpenSections = new Set()
+  state.plannerCache = new Map()
+  state.selections = []
+  state.suggestions = []
+  state.comments = []
+  state.revisions = []
+  state.catalogOpenSections = new Set()
+  state.suggestionsSectionLoaded = false
+  state.suggestionLoadPromise = null
+  state.suggestionsNeedAttention = false
+  state.suggestionAttentionLoaded = false
+  state.recipeSearch = ''
+  state.mealSearch = ''
+  state.startDate = localISO()
+  state.plannerDayCount = 4
+  state.view = 'planner'
+}
+
 async function acceptSession(session) {
   const nextUserId = session?.user?.id || null
-  if (nextUserId && nextUserId === state.loadedUserId && state.household) return
+  const sameUser = Boolean(nextUserId) && nextUserId === state.loadedUserId
+  if (sameUser && state.household) return
+  if (!sameUser || !state.household) resetAppData()
   state.loadedUserId = nextUserId
   state.session = session
   state.user = session?.user || null
@@ -362,13 +399,14 @@ async function loadView() {
 
 async function loadMeals(force = false) {
   if (state.mealsLoaded && !force) return
-
-  state.meals = unwrap(await supabase
+  const epoch = state.authEpoch
+  const meals = unwrap(await supabase
     .from('meals')
     .select('id,household_id,category,name,is_active,recycled_at,created_at')
     .eq('household_id', state.household.id)
     .order('name'))
-
+  if (epoch !== state.authEpoch) return
+  state.meals = meals
   state.mealsLoaded = true
 }
 
@@ -612,18 +650,30 @@ function startSuggestionPreload() {
 }
 
 async function loadSuggestionData() {
-  state.suggestions = unwrap(await supabase.from('meal_suggestions')
+  const epoch = state.authEpoch
+  const suggestions = unwrap(await supabase.from('meal_suggestions')
     .select('*').eq('household_id', state.household.id).order('updated_at', { ascending: false }))
-  const ids = state.suggestions.map(x => x.id)
-  if (!ids.length) { state.comments=[]; state.revisions=[]; updateSuggestionAttentionFromState(); return }
+  const ids = suggestions.map(x => x.id)
+  if (!ids.length) {
+    if (epoch !== state.authEpoch) return
+    state.suggestions = suggestions
+    state.comments = []
+    state.revisions = []
+    updateSuggestionAttentionFromState()
+    return
+  }
   const [commentsResult, revisionsResult] = await Promise.all([
     supabase.from('meal_suggestion_comments')
       .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('created_at'),
     supabase.from('meal_suggestion_revisions')
       .select('*').eq('household_id', state.household.id).in('suggestion_id', ids).order('revision')
   ])
-  state.comments = unwrap(commentsResult)
-  state.revisions = unwrap(revisionsResult)
+  const comments = unwrap(commentsResult)
+  const revisions = unwrap(revisionsResult)
+  if (epoch !== state.authEpoch) return
+  state.suggestions = suggestions
+  state.comments = comments
+  state.revisions = revisions
   updateSuggestionAttentionFromState()
 }
 
@@ -876,8 +926,12 @@ function showAdminReview(s) {
 async function ensureRecipes(force = false) {
   if (state.recipesLoaded && !force) return
   if (state.recipeLoadPromise && !force) return state.recipeLoadPromise
+  const epoch = state.authEpoch
   const promise = supabase.from('recipes').select('id,household_id,name,ingredients,method,notes,is_active,recycled_at,created_at,updated_at').eq('household_id',state.household.id).order('name')
-    .then(result => { state.recipes=unwrap(result); state.recipesLoaded=true })
+    .then(result => {
+      if (epoch !== state.authEpoch) return
+      state.recipes=unwrap(result); state.recipesLoaded=true
+    })
     .finally(() => { if(state.recipeLoadPromise===promise) state.recipeLoadPromise=null })
   state.recipeLoadPromise=promise
   return promise
@@ -886,17 +940,21 @@ async function ensureRecipes(force = false) {
 async function ensureRecipeSuggestions(force = false) {
   if (state.recipeSuggestionsLoaded && !force) return
   if (state.recipeSuggestionLoadPromise && !force) return state.recipeSuggestionLoadPromise
+  const epoch = state.authEpoch
   const promise = (async () => {
-    state.recipeSuggestions=unwrap(await supabase.from('recipe_suggestions').select('*').eq('household_id',state.household.id).order('updated_at',{ascending:false}))
-    const ids=state.recipeSuggestions.map(x=>x.id)
-    if(!ids.length){state.recipeComments=[];state.recipeRevisions=[]}
-    else {
+    const suggestions=unwrap(await supabase.from('recipe_suggestions').select('*').eq('household_id',state.household.id).order('updated_at',{ascending:false}))
+    const ids=suggestions.map(x=>x.id)
+    let comments=[]; let revisions=[]
+    if(ids.length){
       const [c,r]=await Promise.all([
         supabase.from('recipe_suggestion_comments').select('*').eq('household_id',state.household.id).in('suggestion_id',ids).order('created_at'),
         supabase.from('recipe_suggestion_revisions').select('*').eq('household_id',state.household.id).in('suggestion_id',ids).order('revision')
       ])
-      state.recipeComments=unwrap(c); state.recipeRevisions=unwrap(r)
+      comments=unwrap(c); revisions=unwrap(r)
     }
+    if(epoch!==state.authEpoch) return
+    state.recipeSuggestions=suggestions
+    state.recipeComments=comments; state.recipeRevisions=revisions
     state.recipeSuggestionsLoaded=true
     updateSuggestionAttentionFromState()
   })().finally(()=>{if(state.recipeSuggestionLoadPromise===promise)state.recipeSuggestionLoadPromise=null})
