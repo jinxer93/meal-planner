@@ -26,5 +26,28 @@ export function setBusy(button, busy, label = 'Working...') {
 }
 
 export function errorMessage(error) {
-  return error?.message || 'Something went wrong. Please try again.'
+  const code = error?.code
+  const raw = error?.message || ''
+  const detail = `${error?.message || ''} ${error?.details || ''}`
+
+  if (code === '23505') {
+    if (detail.includes('meals_household_category_name_ci_unique')) {
+      return 'A meal with this name already exists in this category.'
+    }
+    if (detail.includes('recipes_household_name_ci_unique')) {
+      return 'A recipe with this name already exists.'
+    }
+    return 'A record with this name already exists.'
+  }
+  if (code === '23514') return 'One of the entered values is invalid.'
+  if (code === '42501' || /permission denied/i.test(raw)) {
+    return 'You do not have permission to do that.'
+  }
+  if (code === 'PGRST301' || /jwt expired|invalid jwt|jwt is invalid/i.test(raw)) {
+    return 'Your session has expired. Please sign in again.'
+  }
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(raw)) {
+    return 'Network error. Check your connection and try again.'
+  }
+  return raw || 'Something went wrong. Please try again.'
 }
