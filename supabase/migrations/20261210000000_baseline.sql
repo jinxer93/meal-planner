@@ -1,5 +1,10 @@
 -- Private Household Meal Planner
--- Consolidated baseline migration
+-- Consolidated baseline migration (fresh installs only)
+--
+-- This file represents the effective current schema in a single pass.
+-- Do NOT run it against an existing database; apply the upgrade definitions
+-- separately for existing deployments. Future schema changes belong in new
+-- timestamped migration files, not in this baseline.
 
 begin;
 
@@ -294,7 +299,7 @@ create table public.recipe_suggestion_comments (
 create index recipe_suggestion_comments_thread_idx on public.recipe_suggestion_comments(household_id,suggestion_id,created_at);
 
 -- ============================================================
--- ACCESS HELPERS
+-- ACCESS HELPERS AND SHARED FUNCTIONS
 -- ============================================================
 
 create or replace function public.is_household_member(
@@ -332,15 +337,6 @@ as $$
   );
 $$;
 
-revoke all on function public.is_household_member(uuid) from public;
-revoke all on function public.is_household_admin(uuid) from public;
-grant execute on function public.is_household_member(uuid) to authenticated;
-grant execute on function public.is_household_admin(uuid) to authenticated;
-
--- ============================================================
--- TRIGGERS
--- ============================================================
-
 create or replace function public.enforce_household_capacity()
 returns trigger
 language plpgsql
@@ -374,10 +370,6 @@ begin
 end;
 $$;
 
-create trigger check_household_capacity
-before insert on public.household_members
-for each row execute function public.enforce_household_capacity();
-
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
@@ -389,202 +381,93 @@ begin
 end;
 $$;
 
+create or replace function public.validate_baby_meal_enabled()
+returns trigger language plpgsql set search_path='' as $$
+begin
+  if new.category='baby_meal'::public.meal_category and not exists (
+    select 1 from public.households h where h.id=new.household_id and h.baby_meal_enabled
+  ) then raise exception 'Baby Meal is disabled for this household'; end if;
+  return new;
+end;$$;
+
+create or replace function public.effective_meal_gap(requested_household_id uuid,requested_category public.meal_category)
+returns integer language sql stable security definer set search_path='' as $$
+ select case when requested_category='baby_meal'::public.meal_category then h.baby_meal_gap else h.gap end
+ from public.households h where h.id=requested_household_id and (requested_category<>'baby_meal'::public.meal_category or h.baby_meal_enabled);
+$$;
+
+create or replace function public.assert_meal_category_enabled(requested_household_id uuid,requested_category public.meal_category)
+returns void language plpgsql stable security definer set search_path='' as $$
+begin
+ if requested_category='baby_meal'::public.meal_category and not exists(select 1 from public.households h where h.id=requested_household_id and h.baby_meal_enabled) then raise exception 'Baby Meal is disabled for this household'; end if;
+end;$$;
+
+-- ============================================================
+-- TRIGGERS
+-- ============================================================
+
+create trigger check_household_capacity
+before insert on public.household_members
+for each row execute function public.enforce_household_capacity();
 create trigger meals_set_updated_at
 before update on public.meals
 for each row execute function public.set_updated_at();
-
 create trigger meal_suggestions_set_updated_at
 before update on public.meal_suggestions
 for each row execute function public.set_updated_at();
 create trigger recipes_set_updated_at before update on public.recipes for each row execute function public.set_updated_at();
 create trigger recipe_suggestions_set_updated_at before update on public.recipe_suggestions for each row execute function public.set_updated_at();
-
-revoke all on function public.enforce_household_capacity() from public;
-revoke all on function public.set_updated_at() from public;
+drop trigger if exists meals_validate_baby_meal on public.meals;
+create trigger meals_validate_baby_meal before insert or update of category,household_id on public.meals for each row execute function public.validate_baby_meal_enabled();
+drop trigger if exists suggestions_validate_baby_meal on public.meal_suggestions;
+create trigger suggestions_validate_baby_meal before insert or update of category,household_id on public.meal_suggestions for each row execute function public.validate_baby_meal_enabled();
 
 -- ============================================================
--- PLANNER RPCS
+-- RPCS
 -- ============================================================
 
--- Advisory availability filter: the same category's meals selected during
--- the household-configured preceding gap are omitted. This rule is not enforced on writes.
-create or replace function public.available_meals(
-  requested_household_id uuid,
-  requested_category public.meal_category,
-  requested_date date
-)
-returns table (
-  id uuid,
-  name text,
-  category public.meal_category,
-  currently_selected boolean
-)
-language plpgsql
-stable
-security invoker
-set search_path = ''
-as $$
-declare
-  household_gap integer;
+create or replace function public.available_meals(requested_household_id uuid,requested_category public.meal_category,requested_date date)
+returns table(id uuid,name text,category public.meal_category,currently_selected boolean)
+language plpgsql stable security invoker set search_path='' as $$
+declare household_gap integer;
 begin
-  if requested_date is null then
-    raise exception 'Requested date is required';
-  end if;
-  if not public.is_household_member(requested_household_id) then
-    raise exception 'Household membership required';
-  end if;
+ if requested_date is null then raise exception 'Requested date is required'; end if;
+ if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
+ select public.effective_meal_gap(requested_household_id,requested_category) into household_gap;
+ if household_gap is null then
+   if requested_category='baby_meal'::public.meal_category then return; end if;
+   raise exception 'Household not found';
+ end if;
+ return query select m.id,m.name,m.category,exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=requested_date and cs.category=requested_category and cs.meal_id=m.id)
+ from public.meals m where m.household_id=requested_household_id and m.category=requested_category and m.is_active
+ and (household_gap=0 or not exists(select 1 from public.meal_selections ps where ps.household_id=requested_household_id and ps.category=requested_category and ps.meal_id=m.id and ps.service_date between requested_date-household_gap and requested_date-1)
+ or exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=requested_date and cs.category=requested_category and cs.meal_id=m.id))
+ order by lower(m.name),m.name;
+end;$$;
 
-  select h.gap
-  into household_gap
-  from public.households h
-  where h.id = requested_household_id;
-
-  if household_gap is null then
-    raise exception 'Household not found';
-  end if;
-
-  return query
-  select
-    m.id,
-    m.name,
-    m.category,
-    exists (
-      select 1
-      from public.meal_selections current_selection
-      where current_selection.household_id = requested_household_id
-        and current_selection.service_date = requested_date
-        and current_selection.category = requested_category
-        and current_selection.meal_id = m.id
-    )
-  from public.meals m
-  where m.household_id = requested_household_id
-    and m.category = requested_category
-    and m.is_active = true
-    and (
-      household_gap = 0
-      or not exists (
-        select 1
-        from public.meal_selections previous_selection
-        where previous_selection.household_id = requested_household_id
-          and previous_selection.category = requested_category
-          and previous_selection.meal_id = m.id
-          and previous_selection.service_date
-              between requested_date - household_gap and requested_date - 1
-      )
-      or exists (
-        select 1
-        from public.meal_selections current_selection
-        where current_selection.household_id = requested_household_id
-          and current_selection.service_date = requested_date
-          and current_selection.category = requested_category
-          and current_selection.meal_id = m.id
-      )
-    )
-  order by lower(m.name), m.name;
-end;
-$$;
-create or replace function public.set_meal_selection(
-  requested_household_id uuid,
-  requested_service_date date,
-  requested_category public.meal_category,
-  requested_meal_id uuid
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  household_gap integer;
-  cleared_dates jsonb := '[]'::jsonb;
+create or replace function public.set_meal_selection(requested_household_id uuid,requested_service_date date,requested_category public.meal_category,requested_meal_id uuid)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare household_gap integer; cleared_dates jsonb:='[]'::jsonb;
 begin
-  if not public.is_household_member(requested_household_id) then
-    raise exception 'Household membership required';
-  end if;
-  if requested_service_date is null then
-    raise exception 'Service date is required';
-  end if;
+ if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
+ if requested_service_date is null then raise exception 'Service date is required'; end if;
+ perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meal-plan:'||requested_household_id::text,0));
+ select public.effective_meal_gap(requested_household_id,requested_category) into household_gap;
+ if household_gap is null then
+   if requested_category='baby_meal'::public.meal_category then raise exception 'Baby Meal is disabled for this household'; end if;
+   raise exception 'Household not found';
+ end if;
+ if not exists(select 1 from public.meals m where m.id=requested_meal_id and m.household_id=requested_household_id and m.category=requested_category and m.is_active) then raise exception 'Meal is unavailable or belongs to another household/category'; end if;
+ if household_gap>0 and exists(select 1 from public.meal_selections ps where ps.household_id=requested_household_id and ps.category=requested_category and ps.meal_id=requested_meal_id and ps.service_date between requested_service_date-household_gap and requested_service_date-1) then raise exception 'This meal was planned within the previous % days',household_gap; end if;
+ if household_gap>0 then
+   with deleted_future as (delete from public.meal_selections fs where fs.household_id=requested_household_id and fs.category=requested_category and fs.meal_id=requested_meal_id and fs.service_date between requested_service_date+1 and requested_service_date+household_gap returning fs.service_date)
+   select coalesce(jsonb_agg(service_date order by service_date),'[]'::jsonb) into cleared_dates from deleted_future;
+ end if;
+ insert into public.meal_selections(household_id,service_date,category,meal_id,updated_by,updated_at) values(requested_household_id,requested_service_date,requested_category,requested_meal_id,(select auth.uid()),now())
+ on conflict(household_id,service_date,category) do update set meal_id=excluded.meal_id,updated_by=(select auth.uid()),updated_at=now();
+ return jsonb_build_object('saved_date',requested_service_date,'cleared_dates',cleared_dates);
+end;$$;
 
-  perform pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended(
-      'meal-plan:' || requested_household_id::text,
-      0
-    )
-  );
-
-  select h.gap
-  into household_gap
-  from public.households h
-  where h.id = requested_household_id;
-
-  if household_gap is null then
-    raise exception 'Household not found';
-  end if;
-
-  if not exists (
-    select 1
-    from public.meals m
-    where m.id = requested_meal_id
-      and m.household_id = requested_household_id
-      and m.category = requested_category
-      and m.is_active = true
-  ) then
-    raise exception 'Meal is unavailable or belongs to another household/category';
-  end if;
-
-  if household_gap > 0 and exists (
-    select 1
-    from public.meal_selections previous_selection
-    where previous_selection.household_id = requested_household_id
-      and previous_selection.category = requested_category
-      and previous_selection.meal_id = requested_meal_id
-      and previous_selection.service_date
-        between requested_service_date - household_gap
-            and requested_service_date - 1
-  ) then
-    raise exception
-      'This meal was planned within the previous % days',
-      household_gap;
-  end if;
-
-  if household_gap > 0 then
-    with deleted_future as (
-      delete from public.meal_selections future_selection
-      where future_selection.household_id = requested_household_id
-        and future_selection.category = requested_category
-        and future_selection.meal_id = requested_meal_id
-        and future_selection.service_date
-          between requested_service_date + 1
-              and requested_service_date + household_gap
-      returning future_selection.service_date
-    )
-    select coalesce(
-      jsonb_agg(deleted_future.service_date order by deleted_future.service_date),
-      '[]'::jsonb
-    )
-    into cleared_dates
-    from deleted_future;
-  end if;
-
-  insert into public.meal_selections (
-    household_id, service_date, category, meal_id, updated_by, updated_at
-  )
-  values (
-    requested_household_id, requested_service_date, requested_category,
-    requested_meal_id, (select auth.uid()), now()
-  )
-  on conflict (household_id, service_date, category)
-  do update set
-    meal_id = excluded.meal_id,
-    updated_by = (select auth.uid()),
-    updated_at = now();
-
-  return jsonb_build_object(
-    'saved_date', requested_service_date,
-    'cleared_dates', cleared_dates
-  );
-end;
-$$;
 create or replace function public.clear_meal_selection(
   requested_household_id uuid,
   requested_service_date date,
@@ -607,235 +490,55 @@ begin
 end;
 $$;
 
-create or replace function public.available_meals_for_range(
-  requested_household_id uuid,
-  requested_start_date date,
-  requested_days integer default 7
-)
-returns table (
-  service_date date,
-  category public.meal_category,
-  meal_id uuid,
-  meal_name text,
-  currently_selected boolean
-)
-language plpgsql
-stable
-security invoker
-set search_path = ''
-as $$
-declare
-  household_gap integer;
+create or replace function public.available_meals_for_range(requested_household_id uuid,requested_start_date date,requested_days integer default 7)
+returns table(service_date date,category public.meal_category,meal_id uuid,meal_name text,currently_selected boolean)
+language plpgsql stable security invoker set search_path='' as $$
 begin
-  if requested_start_date is null then
-    raise exception 'Requested start date is required';
-  end if;
-  if requested_days is null or requested_days < 1 or requested_days > 31 then
-    raise exception 'Requested days must be between 1 and 31';
-  end if;
-  if not public.is_household_member(requested_household_id) then
-    raise exception 'Household membership required';
-  end if;
+ if requested_start_date is null then raise exception 'Requested start date is required'; end if;
+ if requested_days is null or requested_days<1 or requested_days>31 then raise exception 'Requested days must be between 1 and 31'; end if;
+ if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
+ return query
+ with household_settings as (select h.gap,h.baby_meal_gap,h.baby_meal_enabled from public.households h where h.id=requested_household_id),
+ requested_dates as (select d::date service_date from generate_series(requested_start_date::timestamp,(requested_start_date+requested_days-1)::timestamp,interval '1 day') d),
+ requested_slots as (select rd.service_date,c.category from requested_dates rd cross join unnest(enum_range(null::public.meal_category)) c(category) cross join household_settings hs where c.category<>'baby_meal'::public.meal_category or hs.baby_meal_enabled)
+ select rs.service_date,rs.category,m.id,m.name,exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=rs.service_date and cs.category=rs.category and cs.meal_id=m.id)
+ from requested_slots rs join public.meals m on m.household_id=requested_household_id and m.category=rs.category and m.is_active cross join household_settings hs
+ where (case when rs.category='baby_meal'::public.meal_category then hs.baby_meal_gap else hs.gap end)=0
+ or not exists(select 1 from public.meal_selections ps where ps.household_id=requested_household_id and ps.category=rs.category and ps.meal_id=m.id and ps.service_date between rs.service_date-(case when rs.category='baby_meal'::public.meal_category then hs.baby_meal_gap else hs.gap end) and rs.service_date-1)
+ or exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=rs.service_date and cs.category=rs.category and cs.meal_id=m.id)
+ order by rs.service_date,rs.category,lower(m.name),m.name;
+end;$$;
 
-  select h.gap
-  into household_gap
-  from public.households h
-  where h.id = requested_household_id;
-
-  if household_gap is null then
-    raise exception 'Household not found';
-  end if;
-
-  return query
-  with requested_dates as (
-    select generated_date::date as service_date
-    from generate_series(
-      requested_start_date::timestamp,
-      (requested_start_date + requested_days - 1)::timestamp,
-      interval '1 day'
-    ) as generated_date
-  ),
-  requested_slots as (
-    select
-      requested_dates.service_date,
-      category_value.category
-    from requested_dates
-    cross join unnest(enum_range(null::public.meal_category))
-      as category_value(category)
-  )
-  select
-    requested_slots.service_date,
-    requested_slots.category,
-    m.id as meal_id,
-    m.name as meal_name,
-    exists (
-      select 1
-      from public.meal_selections current_selection
-      where current_selection.household_id = requested_household_id
-        and current_selection.service_date = requested_slots.service_date
-        and current_selection.category = requested_slots.category
-        and current_selection.meal_id = m.id
-    ) as currently_selected
-  from requested_slots
-  join public.meals m
-    on m.household_id = requested_household_id
-   and m.category = requested_slots.category
-   and m.is_active = true
-  where
-    household_gap = 0
-    or not exists (
-      select 1
-      from public.meal_selections previous_selection
-      where previous_selection.household_id = requested_household_id
-        and previous_selection.category = requested_slots.category
-        and previous_selection.meal_id = m.id
-        and previous_selection.service_date
-          between requested_slots.service_date - household_gap
-              and requested_slots.service_date - 1
-    )
-    or exists (
-      select 1
-      from public.meal_selections current_selection
-      where current_selection.household_id = requested_household_id
-        and current_selection.service_date = requested_slots.service_date
-        and current_selection.category = requested_slots.category
-        and current_selection.meal_id = m.id
-    )
-  order by
-    requested_slots.service_date,
-    requested_slots.category,
-    lower(m.name),
-    m.name;
-end;
-$$;
-create or replace function public.get_meal_planner_range(
-  requested_household_id uuid,
-  requested_start_date date,
-  requested_days integer default 4
-)
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  selections_json jsonb;
-  availability_json jsonb;
+create or replace function public.get_meal_planner_range(requested_household_id uuid,requested_start_date date,requested_days integer default 4)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare selections_json jsonb; availability_json jsonb; baby_enabled boolean;
 begin
-  if requested_start_date is null then raise exception 'Requested start date is required'; end if;
-  if requested_days is null or requested_days < 1 or requested_days > 31 then
-    raise exception 'Requested days must be between 1 and 31';
-  end if;
-  if not public.is_household_member(requested_household_id) then
-    raise exception 'Household membership required';
-  end if;
+ if requested_start_date is null then raise exception 'Requested start date is required'; end if;
+ if requested_days is null or requested_days<1 or requested_days>31 then raise exception 'Requested days must be between 1 and 31'; end if;
+ if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
+ select h.baby_meal_enabled into baby_enabled from public.households h where h.id=requested_household_id;
+ select coalesce(jsonb_agg(to_jsonb(r) order by r.service_date,r.category),'[]'::jsonb) into selections_json from (select ms.household_id,ms.service_date,ms.category,ms.meal_id,ms.updated_at,ms.updated_by from public.meal_selections ms where ms.household_id=requested_household_id and ms.service_date between requested_start_date and requested_start_date+requested_days-1 and (ms.category<>'baby_meal'::public.meal_category or baby_enabled)) r;
+ select coalesce(jsonb_agg(to_jsonb(r) order by r.service_date,r.category,lower(r.meal_name),r.meal_name),'[]'::jsonb) into availability_json from public.available_meals_for_range(requested_household_id,requested_start_date,requested_days) r;
+ return jsonb_build_object('selections',selections_json,'available_meals',availability_json,'window',jsonb_build_object('start_date',requested_start_date,'days',requested_days));
+end;$$;
 
-  select coalesce(jsonb_agg(to_jsonb(r) order by r.service_date, r.category), '[]'::jsonb)
-  into selections_json
-  from (
-    select ms.household_id, ms.service_date, ms.category, ms.meal_id, ms.updated_at, ms.updated_by
-    from public.meal_selections ms
-    where ms.household_id = requested_household_id
-      and ms.service_date between requested_start_date and requested_start_date + requested_days - 1
-  ) r;
-
-  select coalesce(jsonb_agg(to_jsonb(r) order by r.service_date, r.category, lower(r.meal_name), r.meal_name), '[]'::jsonb)
-  into availability_json
-  from public.available_meals_for_range(requested_household_id, requested_start_date, requested_days) r;
-
-  return jsonb_build_object(
-    'selections', selections_json,
-    'available_meals', availability_json,
-    'window', jsonb_build_object('start_date', requested_start_date, 'days', requested_days)
-  );
-end;
-$$;
-
-create or replace function public.get_meal_planner_bootstrap(
-  requested_start_date date,
-  requested_days integer default 4
-)
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  current_user_id uuid := (select auth.uid());
-  membership_record public.household_members%rowtype;
-  household_json jsonb;
-  members_json jsonb;
-  meals_json jsonb;
-  planner_json jsonb;
-  needs_attention boolean;
+create or replace function public.get_meal_planner_bootstrap(requested_start_date date,requested_days integer default 4)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare current_user_id uuid:=(select auth.uid()); membership_record public.household_members%rowtype; household_json jsonb; members_json jsonb; meals_json jsonb; planner_json jsonb; needs_attention boolean;
 begin
-  if current_user_id is null then raise exception 'Authentication required'; end if;
-  if requested_start_date is null then raise exception 'Requested start date is required'; end if;
-  if requested_days is null or requested_days < 1 or requested_days > 31 then
-    raise exception 'Requested days must be between 1 and 31';
-  end if;
-
-  select hm.* into membership_record
-  from public.household_members hm
-  where hm.user_id = current_user_id
-  order by hm.joined_at limit 1;
-  if membership_record.user_id is null then raise exception 'Household membership required'; end if;
-
-  select jsonb_build_object('id', h.id, 'name', h.name, 'gap', h.gap, 'created_at', h.created_at)
-  into household_json from public.households h where h.id = membership_record.household_id;
-  if household_json is null then raise exception 'Household not found'; end if;
-
-  select coalesce(jsonb_agg(jsonb_build_object(
-    'household_id', hm.household_id, 'user_id', hm.user_id, 'role', hm.role,
-    'display_name', hm.display_name, 'joined_at', hm.joined_at
-  ) order by hm.joined_at), '[]'::jsonb)
-  into members_json from public.household_members hm
-  where hm.household_id = membership_record.household_id;
-
-  select coalesce(jsonb_agg(to_jsonb(r) order by lower(r.name), r.name), '[]'::jsonb)
-  into meals_json
-  from (
-    select m.id, m.household_id, m.category, m.name, m.is_active, m.recycled_at, m.created_at, m.updated_at
-    from public.meals m where m.household_id = membership_record.household_id
-  ) r;
-
-  planner_json := public.get_meal_planner_range(
-    membership_record.household_id, requested_start_date, requested_days
-  );
-
-  if membership_record.role = 'admin' then
-    select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.status='submitted')
-      or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.status='submitted')
-    into needs_attention;
-  else
-    select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.suggested_by=current_user_id and ms.status='returned')
-      or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.suggested_by=current_user_id and rs.status='returned')
-    into needs_attention;
-  end if;
-
-  return jsonb_build_object(
-    'household', household_json,
-    'membership', jsonb_build_object(
-      'household_id', membership_record.household_id, 'user_id', membership_record.user_id,
-      'role', membership_record.role, 'display_name', membership_record.display_name,
-      'joined_at', membership_record.joined_at
-    ),
-    'members', members_json,
-    'meals', meals_json,
-    'selections', planner_json -> 'selections',
-    'available_meals', planner_json -> 'available_meals',
-    'suggestions_need_attention', needs_attention,
-    'window', planner_json -> 'window',
-    'generated_at', now()
-  );
-end;
-$$;
-
--- ============================================================
--- SUGGESTION RPCS - DIRECT SUBMISSION
--- ============================================================
+ if current_user_id is null then raise exception 'Authentication required'; end if;
+ if requested_start_date is null then raise exception 'Requested start date is required'; end if;
+ if requested_days is null or requested_days<1 or requested_days>31 then raise exception 'Requested days must be between 1 and 31'; end if;
+ select hm.* into membership_record from public.household_members hm where hm.user_id=current_user_id order by hm.joined_at limit 1;
+ if membership_record.user_id is null then raise exception 'Household membership required'; end if;
+ select jsonb_build_object('id',h.id,'name',h.name,'gap',h.gap,'baby_meal_enabled',h.baby_meal_enabled,'baby_meal_gap',h.baby_meal_gap,'created_at',h.created_at) into household_json from public.households h where h.id=membership_record.household_id;
+ select coalesce(jsonb_agg(jsonb_build_object('household_id',hm.household_id,'user_id',hm.user_id,'role',hm.role,'display_name',hm.display_name,'joined_at',hm.joined_at) order by hm.joined_at),'[]'::jsonb) into members_json from public.household_members hm where hm.household_id=membership_record.household_id;
+ select coalesce(jsonb_agg(to_jsonb(r) order by lower(r.name),r.name),'[]'::jsonb) into meals_json from (select m.id,m.household_id,m.category,m.name,m.is_active,m.recycled_at,m.created_at,m.updated_at from public.meals m where m.household_id=membership_record.household_id) r;
+ planner_json:=public.get_meal_planner_range(membership_record.household_id,requested_start_date,requested_days);
+ if membership_record.role='admin' then select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.status='submitted') or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.status='submitted') into needs_attention;
+ else select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.suggested_by=current_user_id and ms.status='returned') or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.suggested_by=current_user_id and rs.status='returned') into needs_attention; end if;
+ return jsonb_build_object('household',household_json,'membership',jsonb_build_object('household_id',membership_record.household_id,'user_id',membership_record.user_id,'role',membership_record.role,'display_name',membership_record.display_name,'joined_at',membership_record.joined_at),'members',members_json,'meals',meals_json,'selections',planner_json->'selections','available_meals',planner_json->'available_meals','suggestions_need_attention',needs_attention,'window',planner_json->'window','generated_at',now());
+end;$$;
 
 create or replace function public.create_meal_suggestion(
   requested_household_id uuid,
@@ -1152,10 +855,6 @@ begin
 end;
 $$;
 
-
--- ============================================================
--- RECIPE SUGGESTION RPCS
--- ============================================================
 create or replace function public.create_recipe_suggestion(requested_household_id uuid,suggested_name text,suggested_ingredients text,suggested_method text,suggested_notes text default null)
 returns uuid language plpgsql security definer set search_path='' as $$
 declare new_id uuid; n text:=trim(suggested_name); i text:=trim(suggested_ingredients); m text:=trim(suggested_method); x text:=nullif(trim(suggested_notes),'');
@@ -1247,10 +946,6 @@ begin
  update public.recipe_suggestions set status='withdrawn' where id=r.id;
 end;$$;
 
--- ============================================================
--- CATALOG AND CLEANUP RPCS
--- ============================================================
-
 create or replace function public.set_household_gap(
   requested_household_id uuid,
   requested_gap integer
@@ -1284,6 +979,25 @@ begin
   end if;
 end;
 $$;
+
+create or replace function public.set_baby_meal_enabled(requested_household_id uuid,requested_enabled boolean)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+ if not public.is_household_admin(requested_household_id) then raise exception 'Household admin access required'; end if;
+ if requested_enabled is null then raise exception 'Enabled state is required'; end if;
+ update public.households set baby_meal_enabled=requested_enabled where id=requested_household_id;
+ if not found then raise exception 'Household not found'; end if;
+end;$$;
+
+create or replace function public.set_household_baby_meal_gap(requested_household_id uuid,requested_gap integer)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+ if not public.is_household_admin(requested_household_id) then raise exception 'Household admin access required'; end if;
+ if requested_gap is null or requested_gap<0 or requested_gap>13 then raise exception 'Baby Meal repeat rule must be between 0 and 13 days'; end if;
+ update public.households set baby_meal_gap=requested_gap where id=requested_household_id;
+ if not found then raise exception 'Household not found'; end if;
+end;$$;
+
 create or replace function public.recycle_meal(requested_meal_id uuid)
 returns void
 language plpgsql
@@ -1359,6 +1073,7 @@ begin
   where id = recipe_record.id;
 end;
 $$;
+
 create or replace function public.restore_recipe(requested_recipe_id uuid)
 returns void
 language plpgsql
@@ -1388,6 +1103,7 @@ begin
   where id = recipe_record.id;
 end;
 $$;
+
 create or replace function public.permanently_delete_meal(requested_meal_id uuid)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare m public.meals%rowtype; deleted_selections integer:=0; deleted_suggestions integer:=0;
@@ -1403,6 +1119,7 @@ begin
   delete from public.meals where id=m.id;
   return jsonb_build_object('id',m.id,'name',m.name,'selections',deleted_selections,'suggestions',deleted_suggestions);
 end;$$;
+
 create or replace function public.permanently_delete_recipe(requested_recipe_id uuid)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare r public.recipes%rowtype; deleted_suggestions integer:=0;
@@ -1416,7 +1133,8 @@ begin
   delete from public.recipes where id=r.id;
   return jsonb_build_object('id',r.id,'name',r.name,'suggestions',deleted_suggestions);
 end;$$;
-create function public.clear_recycle_bin(requested_household_id uuid,requested_scope text default 'all')
+
+create or replace function public.clear_recycle_bin(requested_household_id uuid,requested_scope text default 'all')
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare deleted_selections integer:=0; deleted_meal_suggestions integer:=0; deleted_recipe_suggestions integer:=0; deleted_meals integer:=0; deleted_recipes integer:=0;
 begin
@@ -1438,6 +1156,7 @@ begin
   end if;
   return jsonb_build_object('scope',requested_scope,'meals',deleted_meals,'recipes',deleted_recipes,'selections',deleted_selections,'meal_suggestions',deleted_meal_suggestions,'recipe_suggestions',deleted_recipe_suggestions,'suggestions',deleted_meal_suggestions+deleted_recipe_suggestions);
 end;$$;
+
 create or replace function public.clear_suggestion_log(
   requested_household_id uuid
 )
@@ -1458,6 +1177,7 @@ begin
   return deleted_meals + deleted_recipes;
 end;
 $$;
+
 create or replace function public.clear_future_plans(
   requested_household_id uuid,
   requested_today date default null
@@ -1486,16 +1206,34 @@ $$;
 -- FUNCTION PERMISSIONS
 -- ============================================================
 
+revoke all on function public.is_household_member(uuid) from public;
+revoke all on function public.is_household_admin(uuid) from public;
+revoke all on function public.enforce_household_capacity() from public;
+revoke all on function public.set_updated_at() from public;
+revoke all on function public.validate_baby_meal_enabled() from public;
+revoke all on function public.effective_meal_gap(uuid, public.meal_category) from public;
+revoke all on function public.assert_meal_category_enabled(uuid, public.meal_category) from public;
 revoke all on function public.available_meals(uuid, public.meal_category, date) from public;
 revoke all on function public.set_meal_selection(uuid, date, public.meal_category, uuid) from public;
 revoke all on function public.clear_meal_selection(uuid, date, public.meal_category) from public;
+revoke all on function public.available_meals_for_range(uuid, date, integer) from public;
+revoke all on function public.get_meal_planner_range(uuid, date, integer) from public;
+revoke all on function public.get_meal_planner_bootstrap(date, integer) from public;
 revoke all on function public.create_meal_suggestion(uuid, text, public.meal_category) from public;
 revoke all on function public.return_meal_suggestion(uuid, text) from public;
 revoke all on function public.resubmit_meal_suggestion(uuid, text, public.meal_category, text) from public;
 revoke all on function public.approve_meal_suggestion(uuid, text, public.meal_category) from public;
 revoke all on function public.reject_meal_suggestion(uuid, text) from public;
 revoke all on function public.withdraw_meal_suggestion(uuid) from public;
+revoke all on function public.create_recipe_suggestion(uuid,text,text,text,text) from public;
+revoke all on function public.return_recipe_suggestion(uuid,text) from public;
+revoke all on function public.resubmit_recipe_suggestion(uuid,text,text,text,text,text) from public;
+revoke all on function public.approve_recipe_suggestion(uuid,text,text,text,text) from public;
+revoke all on function public.reject_recipe_suggestion(uuid,text) from public;
+revoke all on function public.withdraw_recipe_suggestion(uuid) from public;
 revoke all on function public.set_household_gap(uuid, integer) from public;
+revoke all on function public.set_baby_meal_enabled(uuid, boolean) from public;
+revoke all on function public.set_household_baby_meal_gap(uuid, integer) from public;
 revoke all on function public.recycle_meal(uuid) from public;
 revoke all on function public.restore_meal(uuid) from public;
 revoke all on function public.recycle_recipe(uuid) from public;
@@ -1505,20 +1243,32 @@ revoke all on function public.permanently_delete_recipe(uuid) from public;
 revoke all on function public.clear_recycle_bin(uuid, text) from public;
 revoke all on function public.clear_suggestion_log(uuid) from public;
 revoke all on function public.clear_future_plans(uuid, date) from public;
-revoke all on function public.available_meals_for_range(uuid, date, integer) from public;
-revoke all on function public.get_meal_planner_range(uuid, date, integer) from public;
-revoke all on function public.get_meal_planner_bootstrap(date, integer) from public;
 
+grant execute on function public.is_household_member(uuid) to authenticated;
+grant execute on function public.is_household_admin(uuid) to authenticated;
+grant execute on function public.effective_meal_gap(uuid, public.meal_category) to authenticated;
+grant execute on function public.assert_meal_category_enabled(uuid, public.meal_category) to authenticated;
 grant execute on function public.available_meals(uuid, public.meal_category, date) to authenticated;
 grant execute on function public.set_meal_selection(uuid, date, public.meal_category, uuid) to authenticated;
 grant execute on function public.clear_meal_selection(uuid, date, public.meal_category) to authenticated;
+grant execute on function public.available_meals_for_range(uuid, date, integer) to authenticated;
+grant execute on function public.get_meal_planner_range(uuid, date, integer) to authenticated;
+grant execute on function public.get_meal_planner_bootstrap(date, integer) to authenticated;
 grant execute on function public.create_meal_suggestion(uuid, text, public.meal_category) to authenticated;
 grant execute on function public.return_meal_suggestion(uuid, text) to authenticated;
 grant execute on function public.resubmit_meal_suggestion(uuid, text, public.meal_category, text) to authenticated;
 grant execute on function public.approve_meal_suggestion(uuid, text, public.meal_category) to authenticated;
 grant execute on function public.reject_meal_suggestion(uuid, text) to authenticated;
 grant execute on function public.withdraw_meal_suggestion(uuid) to authenticated;
+grant execute on function public.create_recipe_suggestion(uuid,text,text,text,text) to authenticated;
+grant execute on function public.return_recipe_suggestion(uuid,text) to authenticated;
+grant execute on function public.resubmit_recipe_suggestion(uuid,text,text,text,text,text) to authenticated;
+grant execute on function public.approve_recipe_suggestion(uuid,text,text,text,text) to authenticated;
+grant execute on function public.reject_recipe_suggestion(uuid,text) to authenticated;
+grant execute on function public.withdraw_recipe_suggestion(uuid) to authenticated;
 grant execute on function public.set_household_gap(uuid, integer) to authenticated;
+grant execute on function public.set_baby_meal_enabled(uuid, boolean) to authenticated;
+grant execute on function public.set_household_baby_meal_gap(uuid, integer) to authenticated;
 grant execute on function public.recycle_meal(uuid) to authenticated;
 grant execute on function public.restore_meal(uuid) to authenticated;
 grant execute on function public.recycle_recipe(uuid) to authenticated;
@@ -1528,23 +1278,6 @@ grant execute on function public.permanently_delete_recipe(uuid) to authenticate
 grant execute on function public.clear_recycle_bin(uuid, text) to authenticated;
 grant execute on function public.clear_suggestion_log(uuid) to authenticated;
 grant execute on function public.clear_future_plans(uuid, date) to authenticated;
-grant execute on function public.available_meals_for_range(uuid, date, integer) to authenticated;
-grant execute on function public.get_meal_planner_range(uuid, date, integer) to authenticated;
-grant execute on function public.get_meal_planner_bootstrap(date, integer) to authenticated;
-
-
-revoke all on function public.create_recipe_suggestion(uuid,text,text,text,text) from public;
-revoke all on function public.return_recipe_suggestion(uuid,text) from public;
-revoke all on function public.resubmit_recipe_suggestion(uuid,text,text,text,text,text) from public;
-revoke all on function public.approve_recipe_suggestion(uuid,text,text,text,text) from public;
-revoke all on function public.reject_recipe_suggestion(uuid,text) from public;
-revoke all on function public.withdraw_recipe_suggestion(uuid) from public;
-grant execute on function public.create_recipe_suggestion(uuid,text,text,text,text) to authenticated;
-grant execute on function public.return_recipe_suggestion(uuid,text) to authenticated;
-grant execute on function public.resubmit_recipe_suggestion(uuid,text,text,text,text,text) to authenticated;
-grant execute on function public.approve_recipe_suggestion(uuid,text,text,text,text) to authenticated;
-grant execute on function public.reject_recipe_suggestion(uuid,text) to authenticated;
-grant execute on function public.withdraw_recipe_suggestion(uuid) to authenticated;
 
 -- ============================================================
 -- RLS, TABLE GRANTS, AND POLICIES
@@ -1576,6 +1309,8 @@ revoke all on public.recipe_suggestion_comments from anon, authenticated;
 
 revoke all on sequence public.meal_suggestion_revisions_id_seq from anon, authenticated;
 revoke all on sequence public.meal_suggestion_comments_id_seq from anon, authenticated;
+revoke all on sequence public.recipe_suggestion_revisions_id_seq from anon, authenticated;
+revoke all on sequence public.recipe_suggestion_comments_id_seq from anon, authenticated;
 
 grant select on public.households to authenticated;
 grant select on public.household_members to authenticated;
@@ -1653,157 +1388,7 @@ alter default privileges for role postgres in schema public
 alter default privileges for role postgres in schema public
   revoke execute on functions from public, anon, authenticated;
 
--- ============================================================
--- OPTIONAL BABY MEAL FEATURE
--- ============================================================
-create or replace function public.validate_baby_meal_enabled()
-returns trigger language plpgsql set search_path='' as $$
-begin
-  if new.category='baby_meal'::public.meal_category and not exists (
-    select 1 from public.households h where h.id=new.household_id and h.baby_meal_enabled
-  ) then raise exception 'Baby Meal is disabled for this household'; end if;
-  return new;
-end;$$;
-drop trigger if exists meals_validate_baby_meal on public.meals;
-create trigger meals_validate_baby_meal before insert or update of category,household_id on public.meals for each row execute function public.validate_baby_meal_enabled();
-drop trigger if exists suggestions_validate_baby_meal on public.meal_suggestions;
-create trigger suggestions_validate_baby_meal before insert or update of category,household_id on public.meal_suggestions for each row execute function public.validate_baby_meal_enabled();
-revoke all on function public.validate_baby_meal_enabled() from public;
-
-create or replace function public.effective_meal_gap(requested_household_id uuid,requested_category public.meal_category)
-returns integer language sql stable security definer set search_path='' as $$
- select case when requested_category='baby_meal'::public.meal_category then h.baby_meal_gap else h.gap end
- from public.households h where h.id=requested_household_id and (requested_category<>'baby_meal'::public.meal_category or h.baby_meal_enabled);
-$$;
-revoke all on function public.effective_meal_gap(uuid,public.meal_category) from public;
-grant execute on function public.effective_meal_gap(uuid,public.meal_category) to authenticated;
-
-create or replace function public.available_meals(requested_household_id uuid,requested_category public.meal_category,requested_date date)
-returns table(id uuid,name text,category public.meal_category,currently_selected boolean)
-language plpgsql stable security invoker set search_path='' as $$
-declare household_gap integer;
-begin
- if requested_date is null then raise exception 'Requested date is required'; end if;
- if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
- select public.effective_meal_gap(requested_household_id,requested_category) into household_gap;
- if household_gap is null then
-   if requested_category='baby_meal'::public.meal_category then return; end if;
-   raise exception 'Household not found';
- end if;
- return query select m.id,m.name,m.category,exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=requested_date and cs.category=requested_category and cs.meal_id=m.id)
- from public.meals m where m.household_id=requested_household_id and m.category=requested_category and m.is_active
- and (household_gap=0 or not exists(select 1 from public.meal_selections ps where ps.household_id=requested_household_id and ps.category=requested_category and ps.meal_id=m.id and ps.service_date between requested_date-household_gap and requested_date-1)
- or exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=requested_date and cs.category=requested_category and cs.meal_id=m.id))
- order by lower(m.name),m.name;
-end;$$;
-
-create or replace function public.set_meal_selection(requested_household_id uuid,requested_service_date date,requested_category public.meal_category,requested_meal_id uuid)
-returns jsonb language plpgsql security definer set search_path='' as $$
-declare household_gap integer; cleared_dates jsonb:='[]'::jsonb;
-begin
- if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
- if requested_service_date is null then raise exception 'Service date is required'; end if;
- perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meal-plan:'||requested_household_id::text,0));
- select public.effective_meal_gap(requested_household_id,requested_category) into household_gap;
- if household_gap is null then
-   if requested_category='baby_meal'::public.meal_category then raise exception 'Baby Meal is disabled for this household'; end if;
-   raise exception 'Household not found';
- end if;
- if not exists(select 1 from public.meals m where m.id=requested_meal_id and m.household_id=requested_household_id and m.category=requested_category and m.is_active) then raise exception 'Meal is unavailable or belongs to another household/category'; end if;
- if household_gap>0 and exists(select 1 from public.meal_selections ps where ps.household_id=requested_household_id and ps.category=requested_category and ps.meal_id=requested_meal_id and ps.service_date between requested_service_date-household_gap and requested_service_date-1) then raise exception 'This meal was planned within the previous % days',household_gap; end if;
- if household_gap>0 then
-   with deleted_future as (delete from public.meal_selections fs where fs.household_id=requested_household_id and fs.category=requested_category and fs.meal_id=requested_meal_id and fs.service_date between requested_service_date+1 and requested_service_date+household_gap returning fs.service_date)
-   select coalesce(jsonb_agg(service_date order by service_date),'[]'::jsonb) into cleared_dates from deleted_future;
- end if;
- insert into public.meal_selections(household_id,service_date,category,meal_id,updated_by,updated_at) values(requested_household_id,requested_service_date,requested_category,requested_meal_id,(select auth.uid()),now())
- on conflict(household_id,service_date,category) do update set meal_id=excluded.meal_id,updated_by=(select auth.uid()),updated_at=now();
- return jsonb_build_object('saved_date',requested_service_date,'cleared_dates',cleared_dates);
-end;$$;
-
-create or replace function public.available_meals_for_range(requested_household_id uuid,requested_start_date date,requested_days integer default 7)
-returns table(service_date date,category public.meal_category,meal_id uuid,meal_name text,currently_selected boolean)
-language plpgsql stable security invoker set search_path='' as $$
-begin
- if requested_start_date is null then raise exception 'Requested start date is required'; end if;
- if requested_days is null or requested_days<1 or requested_days>31 then raise exception 'Requested days must be between 1 and 31'; end if;
- if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
- return query
- with household_settings as (select h.gap,h.baby_meal_gap,h.baby_meal_enabled from public.households h where h.id=requested_household_id),
- requested_dates as (select d::date service_date from generate_series(requested_start_date::timestamp,(requested_start_date+requested_days-1)::timestamp,interval '1 day') d),
- requested_slots as (select rd.service_date,c.category from requested_dates rd cross join unnest(enum_range(null::public.meal_category)) c(category) cross join household_settings hs where c.category<>'baby_meal'::public.meal_category or hs.baby_meal_enabled)
- select rs.service_date,rs.category,m.id,m.name,exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=rs.service_date and cs.category=rs.category and cs.meal_id=m.id)
- from requested_slots rs join public.meals m on m.household_id=requested_household_id and m.category=rs.category and m.is_active cross join household_settings hs
- where (case when rs.category='baby_meal'::public.meal_category then hs.baby_meal_gap else hs.gap end)=0
- or not exists(select 1 from public.meal_selections ps where ps.household_id=requested_household_id and ps.category=rs.category and ps.meal_id=m.id and ps.service_date between rs.service_date-(case when rs.category='baby_meal'::public.meal_category then hs.baby_meal_gap else hs.gap end) and rs.service_date-1)
- or exists(select 1 from public.meal_selections cs where cs.household_id=requested_household_id and cs.service_date=rs.service_date and cs.category=rs.category and cs.meal_id=m.id)
- order by rs.service_date,rs.category,lower(m.name),m.name;
-end;$$;
-
-create or replace function public.get_meal_planner_range(requested_household_id uuid,requested_start_date date,requested_days integer default 4)
-returns jsonb language plpgsql stable security definer set search_path='' as $$
-declare selections_json jsonb; availability_json jsonb; baby_enabled boolean;
-begin
- if requested_start_date is null then raise exception 'Requested start date is required'; end if;
- if requested_days is null or requested_days<1 or requested_days>31 then raise exception 'Requested days must be between 1 and 31'; end if;
- if not public.is_household_member(requested_household_id) then raise exception 'Household membership required'; end if;
- select h.baby_meal_enabled into baby_enabled from public.households h where h.id=requested_household_id;
- select coalesce(jsonb_agg(to_jsonb(r) order by r.service_date,r.category),'[]'::jsonb) into selections_json from (select ms.household_id,ms.service_date,ms.category,ms.meal_id,ms.updated_at,ms.updated_by from public.meal_selections ms where ms.household_id=requested_household_id and ms.service_date between requested_start_date and requested_start_date+requested_days-1 and (ms.category<>'baby_meal'::public.meal_category or baby_enabled)) r;
- select coalesce(jsonb_agg(to_jsonb(r) order by r.service_date,r.category,lower(r.meal_name),r.meal_name),'[]'::jsonb) into availability_json from public.available_meals_for_range(requested_household_id,requested_start_date,requested_days) r;
- return jsonb_build_object('selections',selections_json,'available_meals',availability_json,'window',jsonb_build_object('start_date',requested_start_date,'days',requested_days));
-end;$$;
-
-create or replace function public.set_baby_meal_enabled(requested_household_id uuid,requested_enabled boolean)
-returns void language plpgsql security definer set search_path='' as $$
-begin
- if not public.is_household_admin(requested_household_id) then raise exception 'Household admin access required'; end if;
- if requested_enabled is null then raise exception 'Enabled state is required'; end if;
- update public.households set baby_meal_enabled=requested_enabled where id=requested_household_id;
- if not found then raise exception 'Household not found'; end if;
-end;$$;
-create or replace function public.set_household_baby_meal_gap(requested_household_id uuid,requested_gap integer)
-returns void language plpgsql security definer set search_path='' as $$
-begin
- if not public.is_household_admin(requested_household_id) then raise exception 'Household admin access required'; end if;
- if requested_gap is null or requested_gap<0 or requested_gap>13 then raise exception 'Baby Meal repeat rule must be between 0 and 13 days'; end if;
- update public.households set baby_meal_gap=requested_gap where id=requested_household_id;
- if not found then raise exception 'Household not found'; end if;
-end;$$;
-
--- Bootstrap includes both feature settings.
-create or replace function public.get_meal_planner_bootstrap(requested_start_date date,requested_days integer default 4)
-returns jsonb language plpgsql stable security definer set search_path='' as $$
-declare current_user_id uuid:=(select auth.uid()); membership_record public.household_members%rowtype; household_json jsonb; members_json jsonb; meals_json jsonb; planner_json jsonb; needs_attention boolean;
-begin
- if current_user_id is null then raise exception 'Authentication required'; end if;
- if requested_start_date is null then raise exception 'Requested start date is required'; end if;
- if requested_days is null or requested_days<1 or requested_days>31 then raise exception 'Requested days must be between 1 and 31'; end if;
- select hm.* into membership_record from public.household_members hm where hm.user_id=current_user_id order by hm.joined_at limit 1;
- if membership_record.user_id is null then raise exception 'Household membership required'; end if;
- select jsonb_build_object('id',h.id,'name',h.name,'gap',h.gap,'baby_meal_enabled',h.baby_meal_enabled,'baby_meal_gap',h.baby_meal_gap,'created_at',h.created_at) into household_json from public.households h where h.id=membership_record.household_id;
- select coalesce(jsonb_agg(jsonb_build_object('household_id',hm.household_id,'user_id',hm.user_id,'role',hm.role,'display_name',hm.display_name,'joined_at',hm.joined_at) order by hm.joined_at),'[]'::jsonb) into members_json from public.household_members hm where hm.household_id=membership_record.household_id;
- select coalesce(jsonb_agg(to_jsonb(r) order by lower(r.name),r.name),'[]'::jsonb) into meals_json from (select m.id,m.household_id,m.category,m.name,m.is_active,m.recycled_at,m.created_at,m.updated_at from public.meals m where m.household_id=membership_record.household_id) r;
- planner_json:=public.get_meal_planner_range(membership_record.household_id,requested_start_date,requested_days);
- if membership_record.role='admin' then select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.status='submitted') or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.status='submitted') into needs_attention;
- else select exists(select 1 from public.meal_suggestions ms where ms.household_id=membership_record.household_id and ms.suggested_by=current_user_id and ms.status='returned') or exists(select 1 from public.recipe_suggestions rs where rs.household_id=membership_record.household_id and rs.suggested_by=current_user_id and rs.status='returned') into needs_attention; end if;
- return jsonb_build_object('household',household_json,'membership',jsonb_build_object('household_id',membership_record.household_id,'user_id',membership_record.user_id,'role',membership_record.role,'display_name',membership_record.display_name,'joined_at',membership_record.joined_at),'members',members_json,'meals',meals_json,'selections',planner_json->'selections','available_meals',planner_json->'available_meals','suggestions_need_attention',needs_attention,'window',planner_json->'window','generated_at',now());
-end;$$;
-
--- Stale forms and direct API calls are rejected while Baby Meal is disabled.
-create or replace function public.assert_meal_category_enabled(requested_household_id uuid,requested_category public.meal_category)
-returns void language plpgsql stable security definer set search_path='' as $$
-begin
- if requested_category='baby_meal'::public.meal_category and not exists(select 1 from public.households h where h.id=requested_household_id and h.baby_meal_enabled) then raise exception 'Baby Meal is disabled for this household'; end if;
-end;$$;
-revoke all on function public.assert_meal_category_enabled(uuid,public.meal_category) from public;
-grant execute on function public.assert_meal_category_enabled(uuid,public.meal_category) to authenticated;
-
--- Add checks to existing suggestion RPCs by wrapping their entry through triggers and approval insert trigger.
--- The table triggers cover create/resubmit/approve because those operations insert/update meal_suggestions or meals.
-
-revoke all on function public.set_baby_meal_enabled(uuid,boolean) from public;
-revoke all on function public.set_household_baby_meal_gap(uuid,integer) from public;
-grant execute on function public.set_baby_meal_enabled(uuid,boolean) to authenticated;
-grant execute on function public.set_household_baby_meal_gap(uuid,integer) to authenticated;
 
 
 commit;
+
