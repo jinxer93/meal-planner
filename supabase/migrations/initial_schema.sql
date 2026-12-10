@@ -1188,8 +1188,15 @@ create or replace function public.resubmit_recipe_suggestion(requested_suggestio
 returns void language plpgsql security definer set search_path='' as $$
 declare r public.recipe_suggestions%rowtype; n text:=trim(revised_name); i text:=trim(revised_ingredients); m text:=trim(revised_method); x text:=nullif(trim(revised_notes),''); c text:=nullif(trim(member_reply),''); nr integer;
 begin
+ if n='' or length(n)>64 then raise exception 'Recipe name must be 1-64 characters'; end if;
+ if i='' or length(i)>4000 then raise exception 'Ingredients must be 1-4000 characters'; end if;
+ if m='' or length(m)>8000 then raise exception 'Method must be 1-8000 characters'; end if;
+ if x is not null and length(x)>2000 then raise exception 'Notes must not exceed 2000 characters'; end if;
+ if c is not null and length(c)>128 then raise exception 'Reply must not exceed 128 characters'; end if;
  select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
- if r.id is null or r.suggested_by<>(select auth.uid()) or r.status<>'returned' then raise exception 'Recipe suggestion cannot be resubmitted'; end if;
+ if r.id is null then raise exception 'Suggestion not found'; end if;
+ if not public.is_household_member(r.household_id) then raise exception 'Current household membership required'; end if;
+ if r.suggested_by<>(select auth.uid()) or r.status<>'returned' then raise exception 'Recipe suggestion cannot be resubmitted'; end if;
  nr:=r.revision+1;
  insert into public.recipe_suggestion_revisions(household_id,suggestion_id,revision,name,ingredients,method,notes,changed_by,change_kind) values(r.household_id,r.id,nr,n,i,m,x,(select auth.uid()),'member_resubmit');
  if c is not null then insert into public.recipe_suggestion_comments(household_id,suggestion_id,author_id,body) values(r.household_id,r.id,(select auth.uid()),c); end if;
@@ -1223,7 +1230,9 @@ returns void language plpgsql security definer set search_path='' as $$
 declare r public.recipe_suggestions%rowtype;
 begin
  select * into r from public.recipe_suggestions where id=requested_suggestion_id for update;
- if r.id is null or r.suggested_by<>(select auth.uid()) or r.status not in('submitted','returned') then raise exception 'Recipe suggestion cannot be withdrawn'; end if;
+ if r.id is null then raise exception 'Suggestion not found'; end if;
+ if not public.is_household_member(r.household_id) then raise exception 'Current household membership required'; end if;
+ if r.suggested_by<>(select auth.uid()) or r.status not in('submitted','returned') then raise exception 'Recipe suggestion cannot be withdrawn'; end if;
  update public.recipe_suggestions set status='withdrawn' where id=r.id;
 end;$$;
 
