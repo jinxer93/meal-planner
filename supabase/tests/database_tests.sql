@@ -9,8 +9,9 @@ from pg_class
 where relnamespace = 'public'::regnamespace
   and relname in (
     'households','household_members','meals','meal_selections',
-    'meal_suggestions','meal_suggestion_revisions',
-    'meal_suggestion_comments'
+    'meal_suggestions','meal_suggestion_revisions','meal_suggestion_comments',
+    'recipes','recipe_suggestions','recipe_suggestion_revisions',
+    'recipe_suggestion_comments'
   )
 order by relname;
 
@@ -19,11 +20,17 @@ order by relname;
 -- 2. Confirm authenticated has no direct write privilege on suggestion tables.
 select
   has_table_privilege('authenticated','public.meal_suggestions','insert,update,delete')
-    as suggestions_direct_write,
+    as meal_suggestions_direct_write,
   has_table_privilege('authenticated','public.meal_suggestion_revisions','insert,update,delete')
-    as revisions_direct_write,
+    as meal_revisions_direct_write,
   has_table_privilege('authenticated','public.meal_suggestion_comments','insert,update,delete')
-    as comments_direct_write;
+    as meal_comments_direct_write,
+  has_table_privilege('authenticated','public.recipe_suggestions','insert,update,delete')
+    as recipe_suggestions_direct_write,
+  has_table_privilege('authenticated','public.recipe_suggestion_revisions','insert,update,delete')
+    as recipe_revisions_direct_write,
+  has_table_privilege('authenticated','public.recipe_suggestion_comments','insert,update,delete')
+    as recipe_comments_direct_write;
 
 -- Expected: all false.
 
@@ -39,36 +46,58 @@ select
 -- 4. Confirm sequence access is absent.
 select
   has_sequence_privilege('authenticated','public.meal_suggestion_revisions_id_seq','usage')
-    as revisions_sequence_usage,
+    as meal_revisions_sequence_usage,
   has_sequence_privilege('authenticated','public.meal_suggestion_comments_id_seq','usage')
-    as comments_sequence_usage;
+    as meal_comments_sequence_usage,
+  has_sequence_privilege('authenticated','public.recipe_suggestion_revisions_id_seq','usage')
+    as recipe_revisions_sequence_usage,
+  has_sequence_privilege('authenticated','public.recipe_suggestion_comments_id_seq','usage')
+    as recipe_comments_sequence_usage;
 
--- Expected: both false.
+-- Expected: all false.
 
--- 5. Confirm expected RPCs exist.
-select proname, prosecdef
-from pg_proc
-where pronamespace = 'public'::regnamespace
-  and proname in (
-    'available_meals','create_meal_suggestion',
-    'edit_meal_suggestion_draft','submit_meal_suggestion',
-    'return_meal_suggestion','resubmit_meal_suggestion',
-    'approve_meal_suggestion','withdraw_meal_suggestion',
-    'recycle_meal','restore_meal'
+-- 5. Confirm expected RPCs exist with the current signatures.
+select p.proname, p.prosecdef, pg_get_function_identity_arguments(p.oid) as args
+from pg_proc p
+where p.pronamespace = 'public'::regnamespace
+  and p.proname in (
+    'available_meals','available_meals_for_range',
+    'get_meal_planner_range','get_meal_planner_bootstrap',
+    'set_meal_selection','clear_meal_selection',
+    'create_meal_suggestion','return_meal_suggestion','resubmit_meal_suggestion',
+    'approve_meal_suggestion','reject_meal_suggestion','withdraw_meal_suggestion',
+    'create_recipe_suggestion','return_recipe_suggestion','resubmit_recipe_suggestion',
+    'approve_recipe_suggestion','reject_recipe_suggestion','withdraw_recipe_suggestion',
+    'set_household_gap','set_baby_meal_enabled','set_household_baby_meal_gap',
+    'recycle_meal','restore_meal','recycle_recipe','restore_recipe',
+    'permanently_delete_meal','permanently_delete_recipe',
+    'clear_recycle_bin','clear_suggestion_log','clear_future_plans'
   )
-order by proname;
+order by p.proname, args;
 
--- Expected: available_meals is security invoker (false); workflow RPCs are
--- security definer (true).
+-- Expected:
+--   available_meals, available_meals_for_range, get_meal_planner_range,
+--   get_meal_planner_bootstrap and clear_future_plans are security invoker
+--   (false); workflow/admin RPCs are security definer (true).
+--   clear_future_plans has (uuid, date) and always uses the supplied local date
+--   for the "today" boundary.
 
 -- 6. Manual authenticated/JWT tests should cover:
 --    a. anon cannot SELECT any table.
 --    b. household A cannot read/write household B.
---    c. member cannot insert/update approved meals.
---    d. member cannot invoke admin approval/recycle RPCs.
---    e. removed member cannot submit/resubmit/withdraw an old suggestion.
---    f. updated_by and updated_at are database-assigned on selection writes.
+--    c. member cannot insert/update approved meals or recipes.
+--    d. member cannot invoke admin approval/recycle/settings RPCs.
+--    e. removed member cannot submit/resubmit/withdraw an old meal or recipe suggestion.
+--    f. selection writes set updated_by and updated_at inside the RPCs.
 --    g. case-only duplicate meal names fail within one household/category.
 --    h. the same meal name may exist in different categories.
 --    i. approved suggestion meal matches household and category.
 --    j. a third member fails when max_members is 2.
+--    k. a recipe suggestion is submitted, returned with a reason, edited and
+--       resubmitted by its author, then approved; the revision history shows
+--       member_submit, member_resubmit and admin_edit_approve rows when the
+--       admin changes a field.
+--    l. a member who has left the household cannot resubmit or withdraw a
+--       recipe suggestion (current membership is checked).
+--    m. clear_future_plans(household, local_today) deletes only service_date
+--       after the supplied date, while today's selections are kept.

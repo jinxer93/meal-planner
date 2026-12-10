@@ -39,7 +39,6 @@ const state = {
   suggestionsSectionLoaded: false,
   suggestionLoadPromise: null,
   suggestionsNeedAttention: false,
-  suggestionAttentionLoaded: false,
   recipeSearch: '',
   mealSearch: ''
 }
@@ -143,7 +142,6 @@ function resetAppData() {
   state.suggestionsSectionLoaded = false
   state.suggestionLoadPromise = null
   state.suggestionsNeedAttention = false
-  state.suggestionAttentionLoaded = false
   state.recipeSearch = ''
   state.mealSearch = ''
   state.startDate = localISO()
@@ -188,39 +186,12 @@ function applyBootstrap(data) {
   state.mealsLoaded = true
   state.selections = data.selections || []
   state.suggestionsNeedAttention = Boolean(data.suggestions_need_attention)
-  state.suggestionAttentionLoaded = true
   state.startDate = data.window?.start_date || state.startDate
   state.plannerDayCount = data.window?.days || 4
   state.plannerCache.set(
     plannerCacheKey(state.startDate, state.plannerDayCount),
     { selections: state.selections, availableRows: data.available_meals || [] }
   )
-}
-
-async function loadContext() {
-  const memberships = unwrap(await supabase
-    .from('household_members')
-    .select('household_id,user_id,role,display_name,joined_at')
-    .eq('user_id', state.user.id)
-    .limit(1))
-
-  if (!memberships.length) throw new Error('Your account is not assigned to a household.')
-  state.membership = memberships[0]
-
-  const households = unwrap(await supabase
-    .from('households')
-    .select('id,name,gap,baby_meal_enabled,baby_meal_gap,created_at')
-    .eq('id', state.membership.household_id)
-    .limit(1))
-
-  if (!households.length) throw new Error('Household not found.')
-  state.household = households[0]
-
-  state.members = unwrap(await supabase
-    .from('household_members')
-    .select('user_id,role,display_name')
-    .eq('household_id', state.household.id)
-    .order('joined_at'))
 }
 
 function renderLogin() {
@@ -458,7 +429,7 @@ function renderPlannerMealGroup(date, label, groupCategories, dateLabel = '') {
       ${dateLabel ? `<div class="meal-group-date">${escapeHtml(dateLabel)}</div>` : ''}
     </div>
     <div class="meal-group-controls">
-      ${groupCategories.map(category => renderSlot(date, category, false)).join('')}
+      ${groupCategories.map(category => renderSlot(date, category)).join('')}
     </div>
   </div>`
 }
@@ -490,39 +461,15 @@ function populatePlannerOptions(availableRows) {
   })
 }
 
-function renderSlot(date, category, showLabel = true) {
+function renderSlot(date, category) {
   const selected = currentSelection(date, category)
   const selectedName = selected ? mealName(selected.meal_id) : ''
   const label = titleCase(category)
-  return `<div class="slot ${showLabel ? '' : 'slot-control-only'}">
-    ${showLabel ? `<label for="slot-${date}-${category}">${escapeHtml(label)}</label>` : ''}
+  return `<div class="slot slot-control-only">
     <select class="meal-select" id="slot-${date}-${category}" data-date="${date}" data-category="${category}" aria-label="${escapeHtml(label)}">
       <option value="${selected?.meal_id || ''}">${escapeHtml(selectedName)}</option>
     </select>
   </div>`
-}
-
-async function populateOptions(input) {
-  const select = input instanceof HTMLSelectElement ? input : input.currentTarget
-  const date = select.dataset.date
-  const category = select.dataset.category
-  const current = currentSelection(date, category)
-  select.setAttribute('aria-busy', 'true')
-  try {
-    const available = unwrap(await supabase.rpc('available_meals', {
-      requested_household_id: state.household.id,
-      requested_category: category,
-      requested_date: date
-    }))
-    select.innerHTML = `<option value=""></option>` + available.map(meal =>
-      `<option value="${meal.id}" ${meal.id === current?.meal_id ? 'selected' : ''}>${escapeHtml(meal.name)}</option>`
-    ).join('')
-    if (!available.length && !current) toast(`No ${category} meals are currently available.`)
-  } catch (error) {
-    toast(errorMessage(error), 'error')
-  } finally {
-    select.removeAttribute('aria-busy')
-  }
 }
 
 async function saveSelection(event) {
@@ -581,17 +528,10 @@ function suggestionNeedsAttention(suggestion) {
     : suggestion.suggested_by === state.user.id && suggestion.status === 'returned'
 }
 
-function recipeSuggestionNeedsAttention(suggestion) {
-  const isAdmin = state.membership.role === 'admin'
-  return isAdmin
-    ? suggestion.status === 'submitted'
-    : suggestion.suggested_by === state.user.id && suggestion.status === 'returned'
-}
 function updateSuggestionAttentionFromState() {
   state.suggestionsNeedAttention =
     state.suggestions.some(suggestionNeedsAttention) ||
-    state.recipeSuggestions.some(recipeSuggestionNeedsAttention)
-  state.suggestionAttentionLoaded = true
+    state.recipeSuggestions.some(suggestionNeedsAttention)
   updatePendingSuggestionButton()
 }
 
@@ -609,20 +549,6 @@ function updatePendingSuggestionButton() {
       pending ? 'Manage, suggestion review pending' : 'Manage'
     )
   }
-}
-
-async function loadSuggestionAttentionCount() {
-  const isAdmin = state.membership.role === 'admin'
-  let mealQuery = supabase.from('meal_suggestions').select('id', { count:'exact', head:true }).eq('household_id', state.household.id)
-  let recipeQuery = supabase.from('recipe_suggestions').select('id', { count:'exact', head:true }).eq('household_id', state.household.id)
-  mealQuery = isAdmin ? mealQuery.eq('status','submitted') : mealQuery.eq('status','returned').eq('suggested_by',state.user.id)
-  recipeQuery = isAdmin ? recipeQuery.eq('status','submitted') : recipeQuery.eq('status','returned').eq('suggested_by',state.user.id)
-  const [mealResult, recipeResult] = await Promise.all([mealQuery, recipeQuery])
-  if (mealResult.error) throw mealResult.error
-  if (recipeResult.error) throw recipeResult.error
-  state.suggestionsNeedAttention = (mealResult.count || 0) + (recipeResult.count || 0) > 0
-  state.suggestionAttentionLoaded = true
-  updatePendingSuggestionButton()
 }
 
 function ensureSuggestionData(force = false) {
@@ -749,12 +675,12 @@ async function submitInlineSuggestion(event) {
   setBusy(button, true, 'Submitting...')
 
   try {
-    const suggestionId = unwrap(await supabase.rpc('create_meal_suggestion', {
+    unwrap(await supabase.rpc('create_meal_suggestion', {
       requested_household_id: state.household.id,
       suggested_name: name,
       suggested_category: category
     }))
-      toast('Suggestion submitted.')
+    toast('Suggestion submitted.')
     await renderSuggestionsSection(true)
     document.querySelector('#inline-suggestion-form input[name="name"]')?.focus()
   } catch (error) {
@@ -880,13 +806,12 @@ function restoreViewport(ctx, focusSelector) {
 
 function showSuggestionEdit(s) {
   const returnTop = document.querySelector(`[data-suggestion="${s.id}"]`)?.getBoundingClientRect().top ?? 0
-  const returned=s.status==='returned'
-  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>${returned?'Revise and resubmit':'Edit draft'}</h2>
+  document.querySelector('#suggestions-section-content').innerHTML=`<section class="card stack"><h2>Revise and resubmit</h2>
     <form id="edit-suggestion" class="stack">
       <label>Meal name<input name="name" maxlength="64" value="${escapeHtml(s.name)}" required></label>
       <label>Category<select name="category">${[...new Set([...enabledMealCategories(), s.category])].map(x=>`<option value="${x}" ${x===s.category?'selected':''}>${titleCase(x)}</option>`).join('')}</select></label>
-      ${returned?'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>':''}
-      <div class="row wrap"><button class="btn" type="submit">${returned?'Resubmit':'Save draft'}</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
+      <label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>
+      <div class="row wrap"><button class="btn" type="submit">Resubmit</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
     </form></section>`
   document.querySelector('#cancel').addEventListener('click', async () => {
     await renderSuggestionsSection()
@@ -895,10 +820,9 @@ function showSuggestionEdit(s) {
   document.querySelector('#edit-suggestion').addEventListener('submit',async event=>{
     event.preventDefault(); const form=new FormData(event.currentTarget); const button=event.submitter; setBusy(button,true,'Saving...')
     try {
-      const args={requested_suggestion_id:s.id,revised_name:String(form.get('name')).trim(),revised_category:form.get('category')}
-      if(returned){args.member_reply=String(form.get('reply')||'').trim()||null; unwrap(await supabase.rpc('resubmit_meal_suggestion',args))}
-      else unwrap(await supabase.rpc('edit_meal_suggestion_draft',args))
-      toast(returned?'Resubmitted.':'Draft updated.'); await renderSuggestionsSection(true)
+      const args={requested_suggestion_id:s.id,revised_name:String(form.get('name')).trim(),revised_category:form.get('category'),member_reply:String(form.get('reply')||'').trim()||null}
+      unwrap(await supabase.rpc('resubmit_meal_suggestion',args))
+      toast('Resubmitted.'); await renderSuggestionsSection(true)
     }catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
 }
