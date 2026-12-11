@@ -63,7 +63,7 @@ function scrollBehavior() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
 }
 
-function scrollCardToTop(element) {
+function scrollElementToTop(element) {
   if (!element) return
   requestAnimationFrame(() => {
     const absoluteTop = element.getBoundingClientRect().top + window.scrollY
@@ -605,6 +605,35 @@ function startSuggestionPreload() {
   })
 }
 
+let suggestionRefreshInFlight = false
+let lastSuggestionRefresh = 0
+
+async function refreshSuggestionsOnReturn() {
+  if (!state.user || !state.household || document.visibilityState !== 'visible') return
+  if (suggestionRefreshInFlight) return
+  const now = Date.now()
+  if (now - lastSuggestionRefresh < 5000) return
+  lastSuggestionRefresh = now
+  suggestionRefreshInFlight = true
+  const epoch = state.authEpoch
+  try {
+    await Promise.all([ensureSuggestionData(true), ensureRecipeSuggestions(true)])
+    if (epoch !== state.authEpoch) return
+    updateSuggestionAttentionFromState()
+    if (document.querySelector('#suggestion-history')) renderSuggestionHistory()
+    if (document.querySelector('#recipe-suggestion-history')) renderRecipeSuggestionHistoryList()
+  } catch (error) {
+    console.error('Could not refresh suggestions.', error)
+  } finally {
+    suggestionRefreshInFlight = false
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void refreshSuggestionsOnReturn()
+})
+window.addEventListener('focus', () => void refreshSuggestionsOnReturn())
+
 async function loadSuggestionData() {
   const epoch = state.authEpoch
   const suggestions = unwrap(await supabase.from('meal_suggestions')
@@ -836,7 +865,7 @@ function showSuggestionEdit(s) {
       <label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>
       <div class="row wrap"><button class="btn" type="submit">Resubmit</button><button id="cancel" class="btn ghost" type="button">Cancel</button></div>
     </form></section>`
-  scrollCardToTop(document.querySelector('#suggestions-section-content')?.firstElementChild)
+  scrollElementToTop(document.querySelector('#suggestions-section-content')?.firstElementChild)
   document.querySelector('#cancel').addEventListener('click', async () => {
     await renderSuggestionsSection()
     restoreSuggestionPosition(s.id, 'edit', returnTop)
@@ -847,6 +876,8 @@ function showSuggestionEdit(s) {
       const args={requested_suggestion_id:s.id,revised_name:String(form.get('name')).trim(),revised_category:form.get('category'),member_reply:String(form.get('reply')||'').trim()||null}
       unwrap(await supabase.rpc('resubmit_meal_suggestion',args))
       toast('Resubmitted.'); await renderSuggestionsSection(true)
+      scrollElementToTop(document.querySelector('#suggestion-history'))
+      document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({preventScroll:true})
     }catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
 }
@@ -873,7 +904,7 @@ function showAdminReview(s) {
         <div class="row wrap"><button id="confirm-decision" class="btn" type="button"></button><button id="cancel-decision" class="btn ghost" type="button">Cancel</button></div>
       </div>
     </form></section>`
-  scrollCardToTop(container.firstElementChild)
+  scrollElementToTop(container.firstElementChild)
   const form=container.querySelector('#review-form'), panel=container.querySelector('#decision-panel'), reason=container.querySelector('#decision-reason'), confirmButton=container.querySelector('#confirm-decision')
   let decision=null
   container.querySelector('#cancel-review').addEventListener('click', async () => {
@@ -888,7 +919,7 @@ function showAdminReview(s) {
     confirmButton.className=decision==='reject'?'btn danger':'btn secondary';reason.focus()
   }))
   form.addEventListener('submit',async event=>{
-    event.preventDefault();const data=new FormData(form),button=event.submitter;const viewport=captureViewport('[data-catalog-toggle="suggestions"]');setBusy(button,true,'Approving...')
+    event.preventDefault();const data=new FormData(form),button=event.submitter;setBusy(button,true,'Approving...')
     try{
       const approvedName=String(data.get('name')).trim()
       const approvedCategory=data.get('category')
@@ -901,7 +932,8 @@ function showAdminReview(s) {
       const root=document.querySelector('#manage-meals')
       const results=root?.querySelector('#meal-category-results')
       if(root&&results){results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)}
-      restoreViewport(viewport,'[data-catalog-toggle="suggestions"]')
+      scrollElementToTop(document.querySelector('#suggestion-history'))
+      document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({preventScroll:true})
     }
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
@@ -912,6 +944,8 @@ function showAdminReview(s) {
       if(decision==='reject'){unwrap(await supabase.rpc('reject_meal_suggestion',{requested_suggestion_id:s.id,rejection_comment:comment}));toast('Suggestion rejected.')}
       else{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:comment}));toast('Suggestion returned.')}
       await renderSuggestionsSection(true)
+      scrollElementToTop(document.querySelector('#suggestion-history'))
+      document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({preventScroll:true})
     }catch(error){setBusy(confirmButton,false);toast(errorMessage(error),'error')}
   })
 }
@@ -1136,9 +1170,10 @@ async function renderRecipeAddSection(force=false){
 function renderRecipeConversation(r){const comments=state.recipeComments.filter(x=>x.suggestion_id===r.id);const revisions=state.recipeRevisions.filter(x=>x.suggestion_id===r.id);const groups=groupSuggestionHistory(revisions,comments);const current=groups.at(-1);const previous=groups.slice(0,-1).reverse();return `${renderSuggestionComments(current?.comments||[])}
     ${previous.length?`<div class="stack suggestion-history">${previous.map(group=>`<div class="stack"><div class="muted">${escapeHtml(group.revision.name)}</div>${renderSuggestionComments(group.comments)}</div>`).join('')}</div>`:''}`}
 function renderRecipeSuggestionHistory(){const admin=state.membership.role==='admin';const visible=admin?state.recipeSuggestions:state.recipeSuggestions.filter(x=>x.suggested_by===state.user.id);return `<div class="list">${visible.map(r=>`<article class="list-item stack" data-recipe-suggestion="${r.id}"><div class="row space"><strong>${escapeHtml(r.name)}</strong><span class="badge ${r.status}">${escapeHtml(r.status)}</span></div><div class="muted">Recipe</div>${renderRecipeConversation(r)}<div class="row wrap">${r.status==='returned'&&r.suggested_by===state.user.id?'<button class="btn secondary small" data-recipe-action="edit">Review</button>':''}${['submitted','returned'].includes(r.status)&&r.suggested_by===state.user.id?'<button class="btn caution small" data-recipe-action="withdraw">Withdraw</button>':''}${admin&&r.status==='submitted'?'<button class="btn secondary small" data-recipe-action="review">Review</button>':''}</div></article>`).join('')||'<div class="empty">No recipe suggestions.</div>'}</div>`}
+function renderRecipeSuggestionHistoryList(){const h=document.querySelector('#recipe-suggestion-history');if(!h)return;h.innerHTML=`<h3>${state.membership.role==='admin'?'Review Suggestions':'My Suggestions'}</h3>${renderRecipeSuggestionHistory()}`;h.querySelectorAll('[data-recipe-action]').forEach(b=>b.addEventListener('click',recipeSuggestionAction))}
 async function saveRecipe(e){e.preventDefault();const b=e.submitter,d=new FormData(e.currentTarget),args={name:String(d.get('name')).trim(),ingredients:String(d.get('ingredients')).trim(),method:String(d.get('method')).trim(),notes:String(d.get('notes')).trim()||null};const viewport=captureViewport('[data-manage-toggle="recipes"]');setBusy(b,true,'Saving...');try{if(state.membership.role==='admin'){unwrap(await supabase.from('recipes').insert({household_id:state.household.id,...args,created_by:state.user.id}));state.recipesLoaded=false;toast('Recipe added.')}else{unwrap(await supabase.rpc('create_recipe_suggestion',{requested_household_id:state.household.id,suggested_name:args.name,suggested_ingredients:args.ingredients,suggested_method:args.method,suggested_notes:args.notes}));state.recipeSuggestionsLoaded=false;toast('Suggestion submitted.')}await renderRecipesSection(true);restoreViewport(viewport,'#recipe-form input[name="name"]')}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}}
-async function recipeSuggestionAction(e){const b=e.currentTarget,id=b.closest('[data-recipe-suggestion]').dataset.recipeSuggestion,r=state.recipeSuggestions.find(x=>x.id===id);if(b.dataset.recipeAction==='withdraw'){if(!confirm('Withdraw this suggestion?'))return;const viewport=captureViewport('[data-catalog-toggle="add-recipes"]');setBusy(b,true,'Withdrawing...');try{unwrap(await supabase.rpc('withdraw_recipe_suggestion',{requested_suggestion_id:id}));toast('Suggestion withdrawn.');await renderRecipesSection(true);restoreViewport(viewport,'[data-catalog-toggle="add-recipes"]')}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}return}showRecipeReview(r,b.dataset.recipeAction==='review')}
-function showRecipeReview(r,admin){const c=document.querySelector('#catalog-section-add-recipes');c.innerHTML=`<section class="card stack"><h3>${admin?'Review':'Revise and resubmit'}</h3>${renderRecipeConversation(r)}<form id="recipe-review-form" class="stack"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(r.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(r.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(r.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(r.notes||'')}</textarea></label>${admin?'<label>Reason for return/rejection<textarea name="reason" maxlength="128" rows="3"></textarea></label>':'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>'}<div class="row wrap"><button class="btn" type="submit">${admin?'Approve':'Resubmit'}</button>${admin?'<button class="btn secondary" type="button" data-recipe-decision="return">Return</button><button class="btn caution" type="button" data-recipe-decision="reject">Reject</button>':''}<button class="btn ghost" type="button" id="cancel-recipe-review">Cancel</button></div></form></section>`;scrollCardToTop(c.firstElementChild);c.querySelector('#cancel-recipe-review').onclick=()=>renderRecipesSection();const f=c.querySelector('#recipe-review-form');f.onsubmit=async e=>{e.preventDefault();const d=new FormData(f),button=e.submitter,args={requested_suggestion_id:r.id};const viewport=captureViewport('[data-catalog-toggle="add-recipes"]');if(admin)Object.assign(args,{approved_name:String(d.get('name')).trim(),approved_ingredients:String(d.get('ingredients')).trim(),approved_method:String(d.get('method')).trim(),approved_notes:String(d.get('notes')).trim()||null});else Object.assign(args,{revised_name:String(d.get('name')).trim(),revised_ingredients:String(d.get('ingredients')).trim(),revised_method:String(d.get('method')).trim(),revised_notes:String(d.get('notes')).trim()||null,member_reply:String(d.get('reply')).trim()||null});setBusy(button,true,admin?'Approving...':'Resubmitting...');try{unwrap(await supabase.rpc(admin?'approve_recipe_suggestion':'resubmit_recipe_suggestion',args));state.recipesLoaded=false;toast(admin?'Recipe approved.':'Suggestion resubmitted.');await renderRecipesSection(true);restoreViewport(viewport,'[data-catalog-toggle="add-recipes"]')}catch(error){setBusy(button,false);toast(errorMessage(error),'error')}};c.querySelectorAll('[data-recipe-decision]').forEach(b=>b.onclick=async()=>{const reason=String(new FormData(f).get('reason')).trim();if(!reason){toast('Reason is required.','error');return}const rejecting=b.dataset.recipeDecision==='reject';const viewport=captureViewport('[data-catalog-toggle="add-recipes"]');setBusy(b,true,rejecting?'Rejecting...':'Returning...');try{unwrap(await supabase.rpc(rejecting?'reject_recipe_suggestion':'return_recipe_suggestion',{requested_suggestion_id:r.id,[rejecting?'rejection_comment':'review_comment']:reason}));toast(rejecting?'Suggestion rejected.':'Suggestion returned.');await renderRecipesSection(true);restoreViewport(viewport,'[data-catalog-toggle="add-recipes"]')}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}})}
+async function recipeSuggestionAction(e){const b=e.currentTarget,id=b.closest('[data-recipe-suggestion]').dataset.recipeSuggestion,r=state.recipeSuggestions.find(x=>x.id===id);if(b.dataset.recipeAction==='withdraw'){if(!confirm('Withdraw this suggestion?'))return;setBusy(b,true,'Withdrawing...');try{unwrap(await supabase.rpc('withdraw_recipe_suggestion',{requested_suggestion_id:id}));toast('Suggestion withdrawn.');await renderRecipesSection(true);scrollElementToTop(document.querySelector('#recipe-suggestion-history'));document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({preventScroll:true})}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}return}showRecipeReview(r,b.dataset.recipeAction==='review')}
+function showRecipeReview(r,admin){const c=document.querySelector('#catalog-section-add-recipes');c.innerHTML=`<section class="card stack"><h3>${admin?'Review':'Revise and resubmit'}</h3>${renderRecipeConversation(r)}<form id="recipe-review-form" class="stack"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(r.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(r.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(r.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(r.notes||'')}</textarea></label>${admin?'<label>Reason for return/rejection<textarea name="reason" maxlength="128" rows="3"></textarea></label>':'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>'}<div class="row wrap"><button class="btn" type="submit">${admin?'Approve':'Resubmit'}</button>${admin?'<button class="btn secondary" type="button" data-recipe-decision="return">Return</button><button class="btn caution" type="button" data-recipe-decision="reject">Reject</button>':''}<button class="btn ghost" type="button" id="cancel-recipe-review">Cancel</button></div></form></section>`;scrollElementToTop(c.firstElementChild);c.querySelector('#cancel-recipe-review').onclick=()=>renderRecipesSection();const f=c.querySelector('#recipe-review-form');f.onsubmit=async e=>{e.preventDefault();const d=new FormData(f),button=e.submitter,args={requested_suggestion_id:r.id};if(admin)Object.assign(args,{approved_name:String(d.get('name')).trim(),approved_ingredients:String(d.get('ingredients')).trim(),approved_method:String(d.get('method')).trim(),approved_notes:String(d.get('notes')).trim()||null});else Object.assign(args,{revised_name:String(d.get('name')).trim(),revised_ingredients:String(d.get('ingredients')).trim(),revised_method:String(d.get('method')).trim(),revised_notes:String(d.get('notes')).trim()||null,member_reply:String(d.get('reply')).trim()||null});setBusy(button,true,admin?'Approving...':'Resubmitting...');try{unwrap(await supabase.rpc(admin?'approve_recipe_suggestion':'resubmit_recipe_suggestion',args));state.recipesLoaded=false;toast(admin?'Recipe approved.':'Suggestion resubmitted.');await renderRecipesSection(true);scrollElementToTop(document.querySelector('#recipe-suggestion-history'));document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({preventScroll:true})}catch(error){setBusy(button,false);toast(errorMessage(error),'error')}};c.querySelectorAll('[data-recipe-decision]').forEach(b=>b.onclick=async()=>{const reason=String(new FormData(f).get('reason')).trim();if(!reason){toast('Reason is required.','error');return}const rejecting=b.dataset.recipeDecision==='reject';setBusy(b,true,rejecting?'Rejecting...':'Returning...');try{unwrap(await supabase.rpc(rejecting?'reject_recipe_suggestion':'return_recipe_suggestion',{requested_suggestion_id:r.id,[rejecting?'rejection_comment':'review_comment']:reason}));toast(rejecting?'Suggestion rejected.':'Suggestion returned.');await renderRecipesSection(true);scrollElementToTop(document.querySelector('#recipe-suggestion-history'));document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({preventScroll:true})}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}})}
 
 async function toggleManageDisclosure(e){const b=e.currentTarget,key=b.dataset.manageToggle,content=b.nextElementSibling,opening=!state.manageOpenSections.has(key);if(opening)state.manageOpenSections.add(key);else state.manageOpenSections.delete(key);b.setAttribute('aria-expanded',String(opening));content.hidden=!opening;if(opening&&key==='recipes')await renderRecipesSection();if(opening&&(key==='meals'||key==='settings'))requestAnimationFrame(()=>b.closest('.catalog-section')?.scrollIntoView({behavior:scrollBehavior(),block:'start'}));}
 
