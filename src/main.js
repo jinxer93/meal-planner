@@ -63,7 +63,7 @@ function scrollBehavior() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
 }
 
-function scrollElementToTop(element) {
+function scrollElementToTop(element, behavior = scrollBehavior()) {
   if (!element) return
   requestAnimationFrame(() => {
     const absoluteTop = element.getBoundingClientRect().top + window.scrollY
@@ -74,7 +74,7 @@ function scrollElementToTop(element) {
       spacer.style.height = `${Math.ceil(missing)}px`
       element.after(spacer)
     }
-    element.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+    element.scrollIntoView({ behavior, block: 'start' })
   })
 }
 
@@ -551,6 +551,56 @@ function suggestionNeedsAttention(suggestion) {
     : suggestion.suggested_by === state.user.id && suggestion.status === 'returned'
 }
 
+function suggestionStatusRank(status, isAdmin) {
+  const order = isAdmin
+    ? ['submitted', 'returned', 'approved', 'rejected', 'withdrawn']
+    : ['returned', 'submitted', 'approved', 'rejected', 'withdrawn']
+  const index = order.indexOf(status)
+  return index === -1 ? order.length : index
+}
+
+function sortSuggestionHistory(items, isAdmin) {
+  return [...items].sort((left, right) => {
+    const rank = suggestionStatusRank(left.status, isAdmin) - suggestionStatusRank(right.status, isAdmin)
+    if (rank !== 0) return rank
+    return new Date(right.updated_at || 0) - new Date(left.updated_at || 0)
+  })
+}
+
+function currentTimestamp() {
+  return new Date().toISOString()
+}
+
+function patchSuggestion(list, id, patch) {
+  const index = list.findIndex(item => item.id === id)
+  if (index === -1) return
+  list[index] = { ...list[index], ...patch }
+}
+
+function appendSuggestionRevision(list, suggestion, revision, fields, changeKind) {
+  list.push({
+    household_id: suggestion.household_id,
+    suggestion_id: suggestion.id,
+    revision,
+    ...fields,
+    changed_by: state.user.id,
+    change_kind: changeKind,
+    created_at: currentTimestamp()
+  })
+}
+
+function appendSuggestionComment(list, suggestion, body) {
+  const clean = String(body || '').trim()
+  if (!clean) return
+  list.push({
+    household_id: suggestion.household_id,
+    suggestion_id: suggestion.id,
+    author_id: state.user.id,
+    body: clean,
+    created_at: currentTimestamp()
+  })
+}
+
 function updateSuggestionAttentionFromState() {
   state.suggestionsNeedAttention =
     state.suggestions.some(suggestionNeedsAttention) ||
@@ -707,8 +757,8 @@ function renderSuggestionHistory() {
 
   const isAdmin = state.membership.role === 'admin'
   const visible = isAdmin
-    ? state.suggestions
-    : state.suggestions.filter(x => x.suggested_by === state.user.id)
+    ? sortSuggestionHistory(state.suggestions, isAdmin)
+    : sortSuggestionHistory(state.suggestions.filter(x => x.suggested_by === state.user.id), isAdmin)
 
   history.innerHTML = `
     <div><h3>${isAdmin ? 'Review Suggestions' : 'My Suggestions'}</h3></div>
@@ -808,13 +858,18 @@ async function suggestionAction(event) {
     if (button.dataset.action === 'withdraw') {
       if (!confirm('Withdraw this suggestion?')) return
       unwrap(await supabase.rpc('withdraw_meal_suggestion', { requested_suggestion_id: id }))
+      patchSuggestion(state.suggestions, id, {
+        status: 'withdrawn',
+        updated_at: currentTimestamp()
+      })
     } else if (button.dataset.action === 'edit') {
       showSuggestionEdit(suggestion); return
     } else if (button.dataset.action === 'review') {
       showAdminReview(suggestion); return
     }
     toast('Suggestion updated.')
-    await renderSuggestionsSection(true)
+    updateSuggestionAttentionFromState()
+    await renderSuggestionsSection()
   } catch (error) {
     setBusy(button, false)
     toast(errorMessage(error), 'error')
@@ -873,10 +928,17 @@ function showSuggestionEdit(s) {
   document.querySelector('#edit-suggestion').addEventListener('submit',async event=>{
     event.preventDefault(); const form=new FormData(event.currentTarget); const button=event.submitter; setBusy(button,true,'Saving...')
     try {
-      const args={requested_suggestion_id:s.id,revised_name:String(form.get('name')).trim(),revised_category:form.get('category'),member_reply:String(form.get('reply')||'').trim()||null}
+      const name=String(form.get('name')).trim(), category=form.get('category'), reply=String(form.get('reply')||'').trim()||null
+      const args={requested_suggestion_id:s.id,revised_name:name,revised_category:category,member_reply:reply}
       unwrap(await supabase.rpc('resubmit_meal_suggestion',args))
-      toast('Resubmitted.'); await renderSuggestionsSection(true)
-      scrollElementToTop(document.querySelector('#suggestion-history'))
+      const nextRevision=s.revision+1, changedAt=currentTimestamp()
+      appendSuggestionRevision(state.revisions, s, nextRevision, { category, name }, 'member_resubmit')
+      appendSuggestionComment(state.comments, s, reply)
+      patchSuggestion(state.suggestions, s.id, {name,category,status:'submitted',revision:nextRevision,submitted_at:changedAt,reviewed_by:null,reviewed_at:null,updated_at:changedAt})
+      toast('Resubmitted.')
+      updateSuggestionAttentionFromState()
+      await renderSuggestionsSection()
+      scrollElementToTop(document.querySelector('#suggestion-history'), 'auto')
       document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({preventScroll:true})
     }catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
   })
@@ -926,13 +988,17 @@ function showAdminReview(s) {
       const newMealId=unwrap(await supabase.rpc('approve_meal_suggestion',{requested_suggestion_id:s.id,approved_name:approvedName,approved_category:approvedCategory}))
       state.meals.push({id:newMealId,household_id:state.household.id,category:approvedCategory,name:approvedName,is_active:true,recycled_at:null,created_at:new Date().toISOString(),updated_at:new Date().toISOString()})
       state.mealsLoaded=true
+      let revision=s.revision
+      if(approvedName!==s.name||approvedCategory!==s.category){revision+=1;appendSuggestionRevision(state.revisions,s,revision,{category:approvedCategory,name:approvedName},'admin_edit_approve')}
+      patchSuggestion(state.suggestions,s.id,{name:approvedName,category:approvedCategory,status:'approved',revision,approved_meal_id:newMealId,reviewed_by:state.user.id,reviewed_at:currentTimestamp(),updated_at:currentTimestamp()})
       clearPlannerCache()
       toast('Meal approved.')
-      await renderSuggestionsSection(true)
+      updateSuggestionAttentionFromState()
+      await renderSuggestionsSection()
       const root=document.querySelector('#manage-meals')
       const results=root?.querySelector('#meal-category-results')
       if(root&&results){results.innerHTML=renderMealCategoryResults(state.membership.role==='admin');bindMealCategoryEvents(root)}
-      scrollElementToTop(document.querySelector('#suggestion-history'))
+      scrollElementToTop(document.querySelector('#suggestion-history'), 'auto')
       document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({preventScroll:true})
     }
     catch(error){setBusy(button,false);toast(errorMessage(error),'error')}
@@ -941,10 +1007,14 @@ function showAdminReview(s) {
     const comment=reason.value.trim();if(!comment){reason.focus();return}
     setBusy(confirmButton,true,decision==='reject'?'Rejecting...':'Returning...')
     try{
+      const status=decision==='reject'?'rejected':'returned'
       if(decision==='reject'){unwrap(await supabase.rpc('reject_meal_suggestion',{requested_suggestion_id:s.id,rejection_comment:comment}));toast('Suggestion rejected.')}
       else{unwrap(await supabase.rpc('return_meal_suggestion',{requested_suggestion_id:s.id,review_comment:comment}));toast('Suggestion returned.')}
-      await renderSuggestionsSection(true)
-      scrollElementToTop(document.querySelector('#suggestion-history'))
+      appendSuggestionComment(state.comments,s,comment)
+      patchSuggestion(state.suggestions,s.id,{status,reviewed_by:state.user.id,reviewed_at:currentTimestamp(),updated_at:currentTimestamp()})
+      updateSuggestionAttentionFromState()
+      await renderSuggestionsSection()
+      scrollElementToTop(document.querySelector('#suggestion-history'), 'auto')
       document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({preventScroll:true})
     }catch(error){setBusy(confirmButton,false);toast(errorMessage(error),'error')}
   })
@@ -1169,11 +1239,184 @@ async function renderRecipeAddSection(force=false){
 
 function renderRecipeConversation(r){const comments=state.recipeComments.filter(x=>x.suggestion_id===r.id);const revisions=state.recipeRevisions.filter(x=>x.suggestion_id===r.id);const groups=groupSuggestionHistory(revisions,comments);const current=groups.at(-1);const previous=groups.slice(0,-1).reverse();return `${renderSuggestionComments(current?.comments||[])}
     ${previous.length?`<div class="stack suggestion-history">${previous.map(group=>`<div class="stack"><div class="muted">${escapeHtml(group.revision.name)}</div>${renderSuggestionComments(group.comments)}</div>`).join('')}</div>`:''}`}
-function renderRecipeSuggestionHistory(){const admin=state.membership.role==='admin';const visible=admin?state.recipeSuggestions:state.recipeSuggestions.filter(x=>x.suggested_by===state.user.id);return `<div class="list">${visible.map(r=>`<article class="list-item stack" data-recipe-suggestion="${r.id}"><div class="row space"><strong>${escapeHtml(r.name)}</strong><span class="badge ${r.status}">${escapeHtml(r.status)}</span></div><div class="muted">Recipe</div>${renderRecipeConversation(r)}<div class="row wrap">${r.status==='returned'&&r.suggested_by===state.user.id?'<button class="btn secondary small" data-recipe-action="edit">Review</button>':''}${['submitted','returned'].includes(r.status)&&r.suggested_by===state.user.id?'<button class="btn caution small" data-recipe-action="withdraw">Withdraw</button>':''}${admin&&r.status==='submitted'?'<button class="btn secondary small" data-recipe-action="review">Review</button>':''}</div></article>`).join('')||'<div class="empty">No recipe suggestions.</div>'}</div>`}
+function renderRecipeSuggestionHistory(){const admin=state.membership.role==='admin';const source=admin?state.recipeSuggestions:state.recipeSuggestions.filter(x=>x.suggested_by===state.user.id);const visible=sortSuggestionHistory(source,admin);return `<div class="list">${visible.map(r=>`<article class="list-item stack" data-recipe-suggestion="${r.id}"><div class="row space"><strong>${escapeHtml(r.name)}</strong><span class="badge ${r.status}">${escapeHtml(r.status)}</span></div><div class="muted">Recipe</div>${renderRecipeConversation(r)}<div class="row wrap">${r.status==='returned'&&r.suggested_by===state.user.id?'<button class="btn secondary small" data-recipe-action="edit">Review</button>':''}${['submitted','returned'].includes(r.status)&&r.suggested_by===state.user.id?'<button class="btn caution small" data-recipe-action="withdraw">Withdraw</button>':''}${admin&&r.status==='submitted'?'<button class="btn secondary small" data-recipe-action="review">Review</button>':''}</div></article>`).join('')||'<div class="empty">No recipe suggestions.</div>'}</div>`}
 function renderRecipeSuggestionHistoryList(){const h=document.querySelector('#recipe-suggestion-history');if(!h)return;h.innerHTML=`<h3>${state.membership.role==='admin'?'Review Suggestions':'My Suggestions'}</h3>${renderRecipeSuggestionHistory()}`;h.querySelectorAll('[data-recipe-action]').forEach(b=>b.addEventListener('click',recipeSuggestionAction))}
 async function saveRecipe(e){e.preventDefault();const b=e.submitter,d=new FormData(e.currentTarget),args={name:String(d.get('name')).trim(),ingredients:String(d.get('ingredients')).trim(),method:String(d.get('method')).trim(),notes:String(d.get('notes')).trim()||null};const viewport=captureViewport('[data-manage-toggle="recipes"]');setBusy(b,true,'Saving...');try{if(state.membership.role==='admin'){unwrap(await supabase.from('recipes').insert({household_id:state.household.id,...args,created_by:state.user.id}));state.recipesLoaded=false;toast('Recipe added.')}else{unwrap(await supabase.rpc('create_recipe_suggestion',{requested_household_id:state.household.id,suggested_name:args.name,suggested_ingredients:args.ingredients,suggested_method:args.method,suggested_notes:args.notes}));state.recipeSuggestionsLoaded=false;toast('Suggestion submitted.')}await renderRecipesSection(true);restoreViewport(viewport,'#recipe-form input[name="name"]')}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}}
-async function recipeSuggestionAction(e){const b=e.currentTarget,id=b.closest('[data-recipe-suggestion]').dataset.recipeSuggestion,r=state.recipeSuggestions.find(x=>x.id===id);if(b.dataset.recipeAction==='withdraw'){if(!confirm('Withdraw this suggestion?'))return;setBusy(b,true,'Withdrawing...');try{unwrap(await supabase.rpc('withdraw_recipe_suggestion',{requested_suggestion_id:id}));toast('Suggestion withdrawn.');await renderRecipesSection(true);scrollElementToTop(document.querySelector('#recipe-suggestion-history'));document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({preventScroll:true})}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}return}showRecipeReview(r,b.dataset.recipeAction==='review')}
-function showRecipeReview(r,admin){const c=document.querySelector('#catalog-section-add-recipes');c.innerHTML=`<section class="card stack"><h3>${admin?'Review':'Revise and resubmit'}</h3>${renderRecipeConversation(r)}<form id="recipe-review-form" class="stack"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(r.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(r.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(r.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(r.notes||'')}</textarea></label>${admin?'<label>Reason for return/rejection<textarea name="reason" maxlength="128" rows="3"></textarea></label>':'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>'}<div class="row wrap"><button class="btn" type="submit">${admin?'Approve':'Resubmit'}</button>${admin?'<button class="btn secondary" type="button" data-recipe-decision="return">Return</button><button class="btn caution" type="button" data-recipe-decision="reject">Reject</button>':''}<button class="btn ghost" type="button" id="cancel-recipe-review">Cancel</button></div></form></section>`;scrollElementToTop(c.firstElementChild);c.querySelector('#cancel-recipe-review').onclick=()=>renderRecipesSection();const f=c.querySelector('#recipe-review-form');f.onsubmit=async e=>{e.preventDefault();const d=new FormData(f),button=e.submitter,args={requested_suggestion_id:r.id};if(admin)Object.assign(args,{approved_name:String(d.get('name')).trim(),approved_ingredients:String(d.get('ingredients')).trim(),approved_method:String(d.get('method')).trim(),approved_notes:String(d.get('notes')).trim()||null});else Object.assign(args,{revised_name:String(d.get('name')).trim(),revised_ingredients:String(d.get('ingredients')).trim(),revised_method:String(d.get('method')).trim(),revised_notes:String(d.get('notes')).trim()||null,member_reply:String(d.get('reply')).trim()||null});setBusy(button,true,admin?'Approving...':'Resubmitting...');try{unwrap(await supabase.rpc(admin?'approve_recipe_suggestion':'resubmit_recipe_suggestion',args));state.recipesLoaded=false;toast(admin?'Recipe approved.':'Suggestion resubmitted.');await renderRecipesSection(true);scrollElementToTop(document.querySelector('#recipe-suggestion-history'));document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({preventScroll:true})}catch(error){setBusy(button,false);toast(errorMessage(error),'error')}};c.querySelectorAll('[data-recipe-decision]').forEach(b=>b.onclick=async()=>{const reason=String(new FormData(f).get('reason')).trim();if(!reason){toast('Reason is required.','error');return}const rejecting=b.dataset.recipeDecision==='reject';setBusy(b,true,rejecting?'Rejecting...':'Returning...');try{unwrap(await supabase.rpc(rejecting?'reject_recipe_suggestion':'return_recipe_suggestion',{requested_suggestion_id:r.id,[rejecting?'rejection_comment':'review_comment']:reason}));toast(rejecting?'Suggestion rejected.':'Suggestion returned.');await renderRecipesSection(true);scrollElementToTop(document.querySelector('#recipe-suggestion-history'));document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({preventScroll:true})}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}})}
+async function recipeSuggestionAction(event) {
+  const button = event.currentTarget
+  const id = button.closest('[data-recipe-suggestion]').dataset.recipeSuggestion
+  const suggestion = state.recipeSuggestions.find(item => item.id === id)
+  if (button.dataset.recipeAction === 'withdraw') {
+    if (!confirm('Withdraw this suggestion?')) return
+    setBusy(button, true, 'Withdrawing...')
+    try {
+      unwrap(await supabase.rpc('withdraw_recipe_suggestion', { requested_suggestion_id: id }))
+      patchSuggestion(state.recipeSuggestions, id, { status: 'withdrawn', updated_at: currentTimestamp() })
+      toast('Suggestion withdrawn.')
+      updateSuggestionAttentionFromState()
+      await renderRecipesSection()
+      scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
+      document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
+    } catch (error) {
+      setBusy(button, false)
+      toast(errorMessage(error), 'error')
+    }
+    return
+  }
+  showRecipeReview(suggestion, button.dataset.recipeAction === 'review')
+}
+
+function showRecipeReview(suggestion, admin) {
+  const container = document.querySelector('#catalog-section-add-recipes')
+  container.innerHTML = `<section class="card stack"><h3>${admin?'Review':'Revise and resubmit'}</h3>${renderRecipeConversation(suggestion)}<form id="recipe-review-form" class="stack"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(suggestion.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(suggestion.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(suggestion.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(suggestion.notes||'')}</textarea></label>${admin?'<label>Reason for return/rejection<textarea name="reason" maxlength="128" rows="3"></textarea></label>':'<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>'}<div class="row wrap"><button class="btn" type="submit">${admin?'Approve':'Resubmit'}</button>${admin?'<button class="btn secondary" type="button" data-recipe-decision="return">Return</button><button class="btn caution" type="button" data-recipe-decision="reject">Reject</button>':''}<button class="btn ghost" type="button" id="cancel-recipe-review">Cancel</button></div></form></section>`
+  scrollElementToTop(container.firstElementChild)
+  container.querySelector('#cancel-recipe-review').onclick = () => renderRecipesSection()
+  const form = container.querySelector('#recipe-review-form')
+
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const data = new FormData(form)
+    const button = event.submitter
+    const name = String(data.get('name')).trim()
+    const ingredients = String(data.get('ingredients')).trim()
+    const method = String(data.get('method')).trim()
+    const notes = String(data.get('notes')).trim() || null
+    const args = { requested_suggestion_id: suggestion.id }
+    if (admin) {
+      Object.assign(args, {
+        approved_name: name,
+        approved_ingredients: ingredients,
+        approved_method: method,
+        approved_notes: notes
+      })
+    } else {
+      Object.assign(args, {
+        revised_name: name,
+        revised_ingredients: ingredients,
+        revised_method: method,
+        revised_notes: notes,
+        member_reply: String(data.get('reply')).trim() || null
+      })
+    }
+    setBusy(button, true, admin ? 'Approving...' : 'Resubmitting...')
+    try {
+      const result = unwrap(
+        await supabase.rpc(admin ? 'approve_recipe_suggestion' : 'resubmit_recipe_suggestion', args)
+      )
+      const changedAt = currentTimestamp()
+      if (admin) {
+        state.recipes.push({
+          id: result,
+          household_id: state.household.id,
+          name,
+          ingredients,
+          method,
+          notes,
+          created_by: state.user.id,
+          is_active: true,
+          recycled_at: null,
+          created_at: changedAt,
+          updated_at: changedAt
+        })
+        state.recipesLoaded = true
+        let revision = suggestion.revision
+        if (
+          name !== suggestion.name ||
+          ingredients !== suggestion.ingredients ||
+          method !== suggestion.method ||
+          notes !== (suggestion.notes || null)
+        ) {
+          revision += 1
+          appendSuggestionRevision(
+            state.recipeRevisions,
+            suggestion,
+            revision,
+            { name, ingredients, method, notes },
+            'admin_edit_approve'
+          )
+        }
+        patchSuggestion(state.recipeSuggestions, suggestion.id, {
+          name,
+          ingredients,
+          method,
+          notes,
+          status: 'approved',
+          revision,
+          approved_recipe_id: result,
+          reviewed_by: state.user.id,
+          reviewed_at: changedAt,
+          updated_at: changedAt
+        })
+        toast('Recipe approved.')
+      } else {
+        const nextRevision = suggestion.revision + 1
+        appendSuggestionRevision(
+          state.recipeRevisions,
+          suggestion,
+          nextRevision,
+          { name, ingredients, method, notes },
+          'member_resubmit'
+        )
+        appendSuggestionComment(state.recipeComments, suggestion, args.member_reply)
+        patchSuggestion(state.recipeSuggestions, suggestion.id, {
+          name,
+          ingredients,
+          method,
+          notes,
+          status: 'submitted',
+          revision: nextRevision,
+          submitted_at: changedAt,
+          reviewed_by: null,
+          reviewed_at: null,
+          updated_at: changedAt
+        })
+        toast('Suggestion resubmitted.')
+      }
+      updateSuggestionAttentionFromState()
+      await renderRecipesSection()
+      scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
+      document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
+    } catch (error) {
+      setBusy(button, false)
+      toast(errorMessage(error), 'error')
+    }
+  }
+
+  container.querySelectorAll('[data-recipe-decision]').forEach(button => {
+    button.onclick = async () => {
+      const reason = String(new FormData(form).get('reason')).trim()
+      if (!reason) {
+        toast('Reason is required.', 'error')
+        return
+      }
+      const rejecting = button.dataset.recipeDecision === 'reject'
+      setBusy(button, true, rejecting ? 'Rejecting...' : 'Returning...')
+      try {
+        unwrap(
+          await supabase.rpc(rejecting ? 'reject_recipe_suggestion' : 'return_recipe_suggestion', {
+            requested_suggestion_id: suggestion.id,
+            [rejecting ? 'rejection_comment' : 'review_comment']: reason
+          })
+        )
+        appendSuggestionComment(state.recipeComments, suggestion, reason)
+        patchSuggestion(state.recipeSuggestions, suggestion.id, {
+          status: rejecting ? 'rejected' : 'returned',
+          reviewed_by: state.user.id,
+          reviewed_at: currentTimestamp(),
+          updated_at: currentTimestamp()
+        })
+        toast(rejecting ? 'Suggestion rejected.' : 'Suggestion returned.')
+        updateSuggestionAttentionFromState()
+        await renderRecipesSection()
+        scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
+        document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
+      } catch (error) {
+        setBusy(button, false)
+        toast(errorMessage(error), 'error')
+      }
+    }
+  })
+}
 
 async function toggleManageDisclosure(e){const b=e.currentTarget,key=b.dataset.manageToggle,content=b.nextElementSibling,opening=!state.manageOpenSections.has(key);if(opening)state.manageOpenSections.add(key);else state.manageOpenSections.delete(key);b.setAttribute('aria-expanded',String(opening));content.hidden=!opening;if(opening&&key==='recipes')await renderRecipesSection();if(opening&&(key==='meals'||key==='settings'))requestAnimationFrame(()=>b.closest('.catalog-section')?.scrollIntoView({behavior:scrollBehavior(),block:'start'}));}
 
