@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test",
+    "db:export": "node scripts/db-export.mjs",
+    "db:restore:sql": "node scripts/db-restore-sql.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0"

@@ -22,3 +22,7 @@ Thumbs.db
 *.broken-*
 *.backup
 *.bak
+
+# Local data snapshots and generated restores (contain personal data)
+backups/
+restore-*.sql
