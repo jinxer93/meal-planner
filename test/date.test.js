@@ -31,7 +31,12 @@ test('addDays is stable across daylight-saving transitions', () => {
 })
 
 test('daysFrom returns consecutive dates', () => {
-  assert.deepEqual(daysFrom('2026-12-30', 4), ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'])
+  assert.deepEqual(daysFrom('2026-12-30', 4), [
+    '2026-12-30',
+    '2026-12-31',
+    '2027-01-01',
+    '2027-01-02',
+  ])
   assert.deepEqual(daysFrom('2026-05-10', 0), [])
 })
 

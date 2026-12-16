@@ -37,7 +37,7 @@ const TABLES = [
   { name: 'meal_suggestion_comments', order: ['id'] },
   { name: 'recipe_suggestions', order: ['id'] },
   { name: 'recipe_suggestion_revisions', order: ['id'] },
-  { name: 'recipe_suggestion_comments', order: ['id'] }
+  { name: 'recipe_suggestion_comments', order: ['id'] },
 ]
 
 function fail(message) {
@@ -86,8 +86,8 @@ function gitValue(args) {
 
 function ask(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout })
-  return new Promise(resolve => {
-    rl.question(question, answer => {
+  return new Promise((resolve) => {
+    rl.question(question, (answer) => {
       rl.close()
       resolve(answer)
     })
@@ -97,7 +97,7 @@ function ask(question) {
 function askHidden(question) {
   if (!process.stdin.isTTY) return ask(question)
   process.stdout.write(question)
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     const stdin = process.stdin
     let value = ''
     const cleanup = () => {
@@ -105,7 +105,7 @@ function askHidden(question) {
       stdin.setRawMode(false)
       stdin.pause()
     }
-    const onData = chunk => {
+    const onData = (chunk) => {
       for (const char of chunk) {
         if (char === '\r' || char === '\n') {
           cleanup()
@@ -192,12 +192,12 @@ async function main() {
   if (!password) fail('Admin password is required.')
 
   const supabase = createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   })
 
   const { data: signedIn, error: signInError } = await supabase.auth.signInWithPassword({
     email,
-    password
+    password,
   })
   if (signInError) fail(`Sign-in failed: ${signInError.message}`)
 
@@ -238,10 +238,10 @@ async function main() {
       host,
       branch: branch || null,
       commit: commit || null,
-      signed_in_as: signedIn.user.id
+      signed_in_as: signedIn.user.id,
     },
     counts,
-    tables
+    tables,
   }
 
   const text = `${JSON.stringify(snapshot, null, 2)}\n`

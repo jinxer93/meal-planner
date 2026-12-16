@@ -8,6 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
     "db:export": "node scripts/db-export.mjs",
     "db:restore:sql": "node scripts/db-restore-sql.mjs"
   },

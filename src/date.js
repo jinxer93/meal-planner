@@ -26,6 +26,8 @@ export function sevenDays(start) {
 
 export function formatDay(value) {
   return new Intl.DateTimeFormat(undefined, {
-    weekday: 'long', month: 'short', day: 'numeric'
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
   }).format(parseLocalISO(value))
 }

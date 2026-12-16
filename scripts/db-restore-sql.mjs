@@ -36,7 +36,7 @@ const TABLE_SPECS = {
   meal_suggestion_comments: { pk: ['id'], identity: true },
   recipe_suggestions: { pk: ['id'], identity: false },
   recipe_suggestion_revisions: { pk: ['id'], identity: true },
-  recipe_suggestion_comments: { pk: ['id'], identity: true }
+  recipe_suggestion_comments: { pk: ['id'], identity: true },
 }
 const INSERT_ORDER = Object.keys(TABLE_SPECS)
 const DELETE_ORDER = [...INSERT_ORDER].reverse()
@@ -103,16 +103,22 @@ function readSnapshot(file) {
 }
 
 function validateSnapshot(snapshot, allowEmpty) {
-  if (snapshot?.format !== FORMAT) fail(`Unsupported snapshot format: ${snapshot?.format ?? 'missing'}`)
-  if (snapshot?.version !== VERSION) fail(`Unsupported snapshot version: ${snapshot?.version ?? 'missing'}`)
-  if (!snapshot.tables || typeof snapshot.tables !== 'object') fail('Snapshot has no tables object.')
+  if (snapshot?.format !== FORMAT)
+    fail(`Unsupported snapshot format: ${snapshot?.format ?? 'missing'}`)
+  if (snapshot?.version !== VERSION)
+    fail(`Unsupported snapshot version: ${snapshot?.version ?? 'missing'}`)
+  if (!snapshot.tables || typeof snapshot.tables !== 'object')
+    fail('Snapshot has no tables object.')
 
   const tables = {}
   for (const name of INSERT_ORDER) {
     const rows = snapshot.tables[name]
-    if (!Array.isArray(rows)) fail(`Snapshot is missing the "${name}" table. Re-export the snapshot.`)
+    if (!Array.isArray(rows))
+      fail(`Snapshot is missing the "${name}" table. Re-export the snapshot.`)
     if (snapshot.counts && Number(snapshot.counts[name]) !== rows.length) {
-      fail(`Snapshot count mismatch for ${name}: metadata says ${snapshot.counts[name]}, found ${rows.length}.`)
+      fail(
+        `Snapshot count mismatch for ${name}: metadata says ${snapshot.counts[name]}, found ${rows.length}.`,
+      )
     }
     for (const row of rows) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
@@ -125,7 +131,7 @@ function validateSnapshot(snapshot, allowEmpty) {
       for (const row of rows) {
         if (
           Object.keys(row).length !== columns.length ||
-          !columns.every(column => Object.prototype.hasOwnProperty.call(row, column))
+          !columns.every((column) => Object.prototype.hasOwnProperty.call(row, column))
         ) {
           fail(`Rows in ${name} do not share the same columns. Re-export the snapshot.`)
         }
@@ -144,7 +150,7 @@ function validateSnapshot(snapshot, allowEmpty) {
   for (const [name, spec] of Object.entries(TABLE_SPECS)) {
     const seen = new Set()
     for (const row of tables[name]) {
-      const parts = spec.pk.map(column => {
+      const parts = spec.pk.map((column) => {
         const value = row[column]
         if (value === null || value === undefined || value === '') {
           fail(`Missing primary key column "${column}" in ${name}.`)
@@ -157,9 +163,11 @@ function validateSnapshot(snapshot, allowEmpty) {
     }
   }
 
-  const householdIds = [...new Set(tables.households.map(row => row.id))]
+  const householdIds = [...new Set(tables.households.map((row) => row.id))]
   if (!householdIds.length && !allowEmpty) {
-    fail('Snapshot contains no household rows. Use --allow-empty only for a genuinely empty project.')
+    fail(
+      'Snapshot contains no household rows. Use --allow-empty only for a genuinely empty project.',
+    )
   }
   for (const id of householdIds) {
     if (!UUID_RE.test(String(id))) fail(`Invalid household id in snapshot: ${id}`)
@@ -186,7 +194,7 @@ function validateSnapshot(snapshot, allowEmpty) {
     }
   }
 
-  const householdMembersByUser = new Set(tables.household_members.map(row => String(row.user_id)))
+  const householdMembersByUser = new Set(tables.household_members.map((row) => String(row.user_id)))
   for (const id of userIds) {
     if (!householdMembersByUser.has(id)) {
       console.warn(`Warning: user ${id} appears in audit columns but not as a household member.`)
@@ -218,15 +226,20 @@ function validateSnapshot(snapshot, allowEmpty) {
     const meal = mealsById.get(row.meal_id)
     if (!meal) fail(`Selection references missing meal ${row.meal_id}`)
     if (meal.household_id !== row.household_id || meal.category !== row.category) {
-      fail(`Selection ${row.service_date}/${row.category} references a meal from another household or category.`)
+      fail(
+        `Selection ${row.service_date}/${row.category} references a meal from another household or category.`,
+      )
     }
   }
   for (const row of tables.meal_suggestions) {
     if (!row.approved_meal_id) continue
     const meal = mealsById.get(row.approved_meal_id)
-    if (!meal) fail(`Meal suggestion ${row.id} references missing approved meal ${row.approved_meal_id}`)
+    if (!meal)
+      fail(`Meal suggestion ${row.id} references missing approved meal ${row.approved_meal_id}`)
     if (meal.household_id !== row.household_id || meal.category !== row.category) {
-      fail(`Meal suggestion ${row.id} references an approved meal from another household or category.`)
+      fail(
+        `Meal suggestion ${row.id} references an approved meal from another household or category.`,
+      )
     }
   }
   for (const row of tables.meal_suggestion_revisions) {
@@ -245,7 +258,9 @@ function validateSnapshot(snapshot, allowEmpty) {
     if (!row.approved_recipe_id) continue
     const recipe = recipesById.get(row.approved_recipe_id)
     if (!recipe || recipe.household_id !== row.household_id) {
-      fail(`Recipe suggestion ${row.id} references missing approved recipe ${row.approved_recipe_id}`)
+      fail(
+        `Recipe suggestion ${row.id} references missing approved recipe ${row.approved_recipe_id}`,
+      )
     }
   }
   for (const row of tables.recipe_suggestion_revisions) {
@@ -287,7 +302,17 @@ function chooseDollarTag(text) {
   return tag
 }
 
-function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userIds, dryRun, allowEmpty, allowExtraTables }) {
+function generateSql({
+  snapshot,
+  snapshotFile,
+  hash,
+  tables,
+  householdIds,
+  userIds,
+  dryRun,
+  allowEmpty,
+  allowExtraTables,
+}) {
   const lines = []
   const push = (...items) => lines.push(...items)
 
@@ -299,19 +324,19 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
     `-- Captured: ${commentValue(snapshot.captured_at)}`,
     `-- Source: ${commentValue(snapshot.source?.host)} ${commentValue(snapshot.source?.branch)} ${commentValue(snapshot.source?.commit)}`.trim(),
     `-- Household(s): ${householdIds.join(', ')}`,
-    `-- Rows: ${INSERT_ORDER.map(name => `${name}=${tables[name].length}`).join(', ')}`,
+    `-- Rows: ${INSERT_ORDER.map((name) => `${name}=${tables[name].length}`).join(', ')}`,
     `-- SHA-256: ${hash}`,
     '--',
     '-- Run this file in the Supabase SQL Editor as the database owner.',
     '-- It deletes and re-inserts the household data inside one transaction.',
     '-- Do not run it as anon or authenticated. Review it before running.',
-    '--'
+    '--',
   )
   if (dryRun) {
     push(
       '-- DRY RUN: this script ends with ROLLBACK and does not update identity sequences.',
       '-- It is intended to prove the restore before running the commit version.',
-      '--'
+      '--',
     )
   }
 
@@ -321,7 +346,7 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
     push(
       "do $mp_empty$ begin raise notice 'Snapshot has no households; nothing to restore.'; end $mp_empty$;",
       dryRun ? 'rollback;' : 'commit;',
-      ''
+      '',
     )
     return lines.join('\n')
   }
@@ -330,23 +355,35 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
 
   // Preflight ---------------------------------------------------------------
 
-  push('-- Preflight: fail before changing anything if the snapshot does not fit.', 'do $mp_preflight$', 'declare', '  problems text;', 'begin')
+  push(
+    '-- Preflight: fail before changing anything if the snapshot does not fit.',
+    'do $mp_preflight$',
+    'declare',
+    '  problems text;',
+    'begin',
+  )
 
-  push('  select string_agg(expected.name, \', \' order by expected.name) into problems')
+  push("  select string_agg(expected.name, ', ' order by expected.name) into problems")
   push('  from (values')
-  push(INSERT_ORDER.map(name => `    ('${name}')`).join(',\n'))
+  push(INSERT_ORDER.map((name) => `    ('${name}')`).join(',\n'))
   push('  ) as expected(name)')
-  push("  where not exists (select 1 from pg_catalog.pg_tables t where t.schemaname = 'public' and t.tablename = expected.name);")
-  push("  if problems is not null then raise exception 'Snapshot expects public table(s) that are missing: %', problems; end if;")
+  push(
+    "  where not exists (select 1 from pg_catalog.pg_tables t where t.schemaname = 'public' and t.tablename = expected.name);",
+  )
+  push(
+    "  if problems is not null then raise exception 'Snapshot expects public table(s) that are missing: %', problems; end if;",
+  )
   push('')
 
   if (!allowExtraTables) {
-    push('  select string_agg(t.tablename, \', \' order by t.tablename) into problems')
+    push("  select string_agg(t.tablename, ', ' order by t.tablename) into problems")
     push('  from pg_catalog.pg_tables t')
     push("  where t.schemaname = 'public' and t.tablename not in (")
-    push(INSERT_ORDER.map(name => `    '${name}'`).join(',\n'))
+    push(INSERT_ORDER.map((name) => `    '${name}'`).join(',\n'))
     push('  );')
-    push("  if problems is not null then raise exception 'Unexpected public table(s): %. Update the restore tooling before running this.', problems; end if;")
+    push(
+      "  if problems is not null then raise exception 'Unexpected public table(s): %. Update the restore tooling before running this.', problems; end if;",
+    )
     push('')
   }
 
@@ -355,21 +392,25 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
     if (!rows.length) continue
     for (const column of Object.keys(rows[0])) {
       push(
-        `  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = '${quoteLiteral(name)}' and column_name = '${quoteLiteral(column)}') then`
+        `  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = '${quoteLiteral(name)}' and column_name = '${quoteLiteral(column)}') then`,
       )
-      push(`    raise exception 'Snapshot column public.${quoteLiteral(name)}.${quoteLiteral(column)} does not exist in this database.';`)
+      push(
+        `    raise exception 'Snapshot column public.${quoteLiteral(name)}.${quoteLiteral(column)} does not exist in this database.';`,
+      )
       push('  end if;')
     }
   }
   push('')
 
   if (userIds.length) {
-    push('  select string_agg(u.id::text, \', \' order by u.id::text) into problems')
+    push("  select string_agg(u.id::text, ', ' order by u.id::text) into problems")
     push('  from (values')
-    push(userIds.map(id => `    (${quoteUuid(id)})`).join(',\n'))
+    push(userIds.map((id) => `    (${quoteUuid(id)})`).join(',\n'))
     push('  ) as u(id)')
     push('  where not exists (select 1 from auth.users a where a.id = u.id);')
-    push("  if problems is not null then raise exception 'Snapshot references auth user(s) that no longer exist: %', problems; end if;")
+    push(
+      "  if problems is not null then raise exception 'Snapshot references auth user(s) that no longer exist: %', problems; end if;",
+    )
   }
   push('end;', '$mp_preflight$;', '')
 
@@ -398,7 +439,7 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
       `insert into public.${sqlIdent(name)} (${columnList})${overriding}`,
       `select ${columnList}`,
       `from jsonb_populate_recordset(null::public.${sqlIdent(name)}, ${tag}${JSON.stringify(rows)}${tag});`,
-      ''
+      '',
     )
   }
 
@@ -409,7 +450,7 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
     for (const [name, spec] of Object.entries(TABLE_SPECS)) {
       if (!spec.identity) continue
       push(
-        `select setval(pg_get_serial_sequence('public.${name}', 'id'), greatest(coalesce((select max(id) from public.${sqlIdent(name)}), 0), 1), exists(select 1 from public.${sqlIdent(name)}));`
+        `select setval(pg_get_serial_sequence('public.${name}', 'id'), greatest(coalesce((select max(id) from public.${sqlIdent(name)}), 0), 1), exists(select 1 from public.${sqlIdent(name)}));`,
       )
     }
     push('')
@@ -417,12 +458,22 @@ function generateSql({ snapshot, snapshotFile, hash, tables, householdIds, userI
 
   // Verification ------------------------------------------------------------
 
-  push('-- Verify the restored row counts before committing.', 'do $mp_verify$', 'declare', '  actual bigint;', 'begin')
+  push(
+    '-- Verify the restored row counts before committing.',
+    'do $mp_verify$',
+    'declare',
+    '  actual bigint;',
+    'begin',
+  )
   for (const name of INSERT_ORDER) {
     const column = name === 'households' ? 'id' : 'household_id'
-    push(`  select count(*) into actual from public.${sqlIdent(name)} where ${sqlIdent(column)} in (${householdList});`)
+    push(
+      `  select count(*) into actual from public.${sqlIdent(name)} where ${sqlIdent(column)} in (${householdList});`,
+    )
     push(`  if actual <> ${tables[name].length} then`)
-    push(`    raise exception 'Restore verification failed for ${name}: expected ${tables[name].length}, found %', actual;`)
+    push(
+      `    raise exception 'Restore verification failed for ${name}: expected ${tables[name].length}, found %', actual;`,
+    )
     push('  end if;')
   }
   push('end;', '$mp_verify$;', '')
@@ -460,19 +511,19 @@ function main() {
     userIds,
     dryRun,
     allowEmpty,
-    allowExtraTables
+    allowExtraTables,
   })
 
   const base = basename(absolute).replace(/\.json$/i, '')
   const output = resolve(
-    getArg('out') || join(dirname(absolute), `restore-${base}${dryRun ? '.dry-run' : ''}.sql`)
+    getArg('out') || join(dirname(absolute), `restore-${base}${dryRun ? '.dry-run' : ''}.sql`),
   )
   writeFileSync(output, sql)
 
   console.log(`Snapshot: ${absolute}`)
   console.log(`  sha256: ${hash}`)
   console.log(`  households: ${householdIds.length}`)
-  console.log(`  rows: ${INSERT_ORDER.map(name => `${name}=${tables[name].length}`).join(', ')}`)
+  console.log(`  rows: ${INSERT_ORDER.map((name) => `${name}=${tables[name].length}`).join(', ')}`)
   console.log(`\nWrote ${output}${dryRun ? ' (dry run)' : ''}`)
   console.log('Open it in the Supabase SQL Editor and run it as the database owner.')
 }
