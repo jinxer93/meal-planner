@@ -571,10 +571,17 @@ function currentTimestamp() {
   return new Date().toISOString()
 }
 
+let suggestionMutationSeq = 0
+
+function noteSuggestionMutation() {
+  suggestionMutationSeq += 1
+}
+
 function patchSuggestion(list, id, patch) {
   const index = list.findIndex(item => item.id === id)
   if (index === -1) return
   list[index] = { ...list[index], ...patch }
+  noteSuggestionMutation()
 }
 
 function appendSuggestionRevision(list, suggestion, revision, fields, changeKind) {
@@ -686,11 +693,12 @@ window.addEventListener('focus', () => void refreshSuggestionsOnReturn())
 
 async function loadSuggestionData() {
   const epoch = state.authEpoch
+  const mutationSeq = suggestionMutationSeq
   const suggestions = unwrap(await supabase.from('meal_suggestions')
     .select('*').eq('household_id', state.household.id).order('updated_at', { ascending: false }))
   const ids = suggestions.map(x => x.id)
   if (!ids.length) {
-    if (epoch !== state.authEpoch) return
+    if (epoch !== state.authEpoch || mutationSeq !== suggestionMutationSeq) return
     state.suggestions = suggestions
     state.comments = []
     state.revisions = []
@@ -705,7 +713,7 @@ async function loadSuggestionData() {
   ])
   const comments = unwrap(commentsResult)
   const revisions = unwrap(revisionsResult)
-  if (epoch !== state.authEpoch) return
+  if (epoch !== state.authEpoch || mutationSeq !== suggestionMutationSeq) return
   state.suggestions = suggestions
   state.comments = comments
   state.revisions = revisions
@@ -782,6 +790,7 @@ async function submitInlineSuggestion(event) {
       suggested_name: name,
       suggested_category: category
     }))
+    noteSuggestionMutation()
     toast('Suggestion submitted.')
     await renderSuggestionsSection(true)
     document.querySelector('#inline-suggestion-form input[name="name"]')?.focus()
@@ -1038,6 +1047,7 @@ async function ensureRecipeSuggestions(force = false) {
   if (state.recipeSuggestionsLoaded && !force) return
   if (state.recipeSuggestionLoadPromise && !force) return state.recipeSuggestionLoadPromise
   const epoch = state.authEpoch
+  const mutationSeq = suggestionMutationSeq
   const promise = (async () => {
     const suggestions=unwrap(await supabase.from('recipe_suggestions').select('*').eq('household_id',state.household.id).order('updated_at',{ascending:false}))
     const ids=suggestions.map(x=>x.id)
@@ -1049,7 +1059,7 @@ async function ensureRecipeSuggestions(force = false) {
       ])
       comments=unwrap(c); revisions=unwrap(r)
     }
-    if(epoch!==state.authEpoch) return
+    if(epoch!==state.authEpoch||mutationSeq!==suggestionMutationSeq) return
     state.recipeSuggestions=suggestions
     state.recipeComments=comments; state.recipeRevisions=revisions
     state.recipeSuggestionsLoaded=true
@@ -1241,7 +1251,7 @@ function renderRecipeConversation(r){const comments=state.recipeComments.filter(
     ${previous.length?`<div class="stack suggestion-history">${previous.map(group=>`<div class="stack"><div class="muted">${escapeHtml(group.revision.name)}</div>${renderSuggestionComments(group.comments)}</div>`).join('')}</div>`:''}`}
 function renderRecipeSuggestionHistory(){const admin=state.membership.role==='admin';const source=admin?state.recipeSuggestions:state.recipeSuggestions.filter(x=>x.suggested_by===state.user.id);const visible=sortSuggestionHistory(source,admin);return `<div class="list">${visible.map(r=>`<article class="list-item stack" data-recipe-suggestion="${r.id}"><div class="row space"><strong>${escapeHtml(r.name)}</strong><span class="badge ${r.status}">${escapeHtml(r.status)}</span></div><div class="muted">Recipe</div>${renderRecipeConversation(r)}<div class="row wrap">${r.status==='returned'&&r.suggested_by===state.user.id?'<button class="btn secondary small" data-recipe-action="edit">Review</button>':''}${['submitted','returned'].includes(r.status)&&r.suggested_by===state.user.id?'<button class="btn caution small" data-recipe-action="withdraw">Withdraw</button>':''}${admin&&r.status==='submitted'?'<button class="btn secondary small" data-recipe-action="review">Review</button>':''}</div></article>`).join('')||'<div class="empty">No recipe suggestions.</div>'}</div>`}
 function renderRecipeSuggestionHistoryList(){const h=document.querySelector('#recipe-suggestion-history');if(!h)return;h.innerHTML=`<h3>${state.membership.role==='admin'?'Review Suggestions':'My Suggestions'}</h3>${renderRecipeSuggestionHistory()}`;h.querySelectorAll('[data-recipe-action]').forEach(b=>b.addEventListener('click',recipeSuggestionAction))}
-async function saveRecipe(e){e.preventDefault();const b=e.submitter,d=new FormData(e.currentTarget),args={name:String(d.get('name')).trim(),ingredients:String(d.get('ingredients')).trim(),method:String(d.get('method')).trim(),notes:String(d.get('notes')).trim()||null};const viewport=captureViewport('[data-manage-toggle="recipes"]');setBusy(b,true,'Saving...');try{if(state.membership.role==='admin'){unwrap(await supabase.from('recipes').insert({household_id:state.household.id,...args,created_by:state.user.id}));state.recipesLoaded=false;toast('Recipe added.')}else{unwrap(await supabase.rpc('create_recipe_suggestion',{requested_household_id:state.household.id,suggested_name:args.name,suggested_ingredients:args.ingredients,suggested_method:args.method,suggested_notes:args.notes}));state.recipeSuggestionsLoaded=false;toast('Suggestion submitted.')}await renderRecipesSection(true);restoreViewport(viewport,'#recipe-form input[name="name"]')}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}}
+async function saveRecipe(e){e.preventDefault();const b=e.submitter,d=new FormData(e.currentTarget),args={name:String(d.get('name')).trim(),ingredients:String(d.get('ingredients')).trim(),method:String(d.get('method')).trim(),notes:String(d.get('notes')).trim()||null};const viewport=captureViewport('[data-manage-toggle="recipes"]');setBusy(b,true,'Saving...');try{if(state.membership.role==='admin'){unwrap(await supabase.from('recipes').insert({household_id:state.household.id,...args,created_by:state.user.id}));state.recipesLoaded=false;toast('Recipe added.')}else{unwrap(await supabase.rpc('create_recipe_suggestion',{requested_household_id:state.household.id,suggested_name:args.name,suggested_ingredients:args.ingredients,suggested_method:args.method,suggested_notes:args.notes}));noteSuggestionMutation();state.recipeSuggestionsLoaded=false;toast('Suggestion submitted.')}await renderRecipesSection(true);restoreViewport(viewport,'#recipe-form input[name="name"]')}catch(error){setBusy(b,false);toast(errorMessage(error),'error')}}
 async function recipeSuggestionAction(event) {
   const button = event.currentTarget
   const id = button.closest('[data-recipe-suggestion]').dataset.recipeSuggestion
