@@ -4,108 +4,25 @@ import { localISO, daysFrom, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 import { savedTheme, applyTheme, saveTheme } from './theme.js'
 import { showConfirmDialog, showPromptDialog } from './dialogs.js'
+import {
+  state,
+  allMealCategories,
+  enabledMealCategories,
+  titleCase,
+  currentSelection,
+  scrollBehavior,
+  scrollElementToTop,
+  mealName,
+  memberDisplayName,
+  themeStorageKey,
+  currentTimestamp,
+  plannerCacheKey,
+  clearPlannerCache,
+  captureViewport,
+  restoreViewport,
+} from './state.js'
 
 const app = document.querySelector('#app')
-const standardCategories = ['breakfast', 'lunch_gravy', 'lunch_dry', 'dinner']
-const allMealCategories = [...standardCategories, 'baby_meal']
-function enabledMealCategories() {
-  return state.household?.baby_meal_enabled
-    ? [...standardCategories, 'baby_meal']
-    : standardCategories
-}
-
-const state = {
-  session: null,
-  user: null,
-  loadedUserId: null,
-  authEpoch: 0,
-  household: null,
-  membership: null,
-  members: [],
-  startDate: localISO(),
-  plannerDayCount: 4,
-  view: 'planner',
-  meals: [],
-  mealsLoaded: false,
-  recipes: [],
-  recipesLoaded: false,
-  recipeLoadPromise: null,
-  recipeSuggestions: [],
-  recipeComments: [],
-  recipeRevisions: [],
-  recipeSuggestionsLoaded: false,
-  recipeSuggestionLoadPromise: null,
-  manageOpenSections: new Set(),
-  plannerCache: new Map(),
-  selections: [],
-  suggestions: [],
-  comments: [],
-  revisions: [],
-  catalogOpenSections: new Set(),
-  suggestionsSectionLoaded: false,
-  suggestionLoadPromise: null,
-  suggestionsNeedAttention: false,
-  recipeSearch: '',
-  mealSearch: '',
-}
-
-const categoryLabels = {
-  breakfast: 'Breakfast',
-  lunch_gravy: 'Lunch Gravy',
-  lunch_dry: 'Lunch Dry',
-  dinner: 'Dinner',
-  baby_meal: 'Baby Meal',
-}
-
-function titleCase(value) {
-  return (
-    categoryLabels[value] || value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ')
-  )
-}
-
-function currentSelection(date, category) {
-  return state.selections.find((x) => x.service_date === date && x.category === category)
-}
-
-function scrollBehavior() {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
-}
-
-function scrollElementToTop(element, behavior = scrollBehavior()) {
-  if (!element) return
-  requestAnimationFrame(() => {
-    const absoluteTop = element.getBoundingClientRect().top + window.scrollY
-    const missing = absoluteTop + window.innerHeight - document.documentElement.scrollHeight
-    if (missing > 0) {
-      const spacer = document.createElement('div')
-      spacer.setAttribute('aria-hidden', 'true')
-      spacer.style.height = `${Math.ceil(missing)}px`
-      element.after(spacer)
-    }
-    element.scrollIntoView({ behavior, block: 'start' })
-  })
-}
-
-function mealName(id) {
-  return state.meals.find((x) => x.id === id)?.name || 'Unknown meal'
-}
-
-function memberDisplayName(userId) {
-  if (userId === state.user.id) return 'You'
-  return state.members.find((member) => member.user_id === userId)?.display_name || 'Undefined'
-}
-
-function themeStorageKey() {
-  return state.user ? `mealPlannerTheme:${state.user.id}` : null
-}
-
-function plannerCacheKey(startDate, dayCount) {
-  return `${state.household.id}:${startDate}:${dayCount}:${state.household.gap}:${Number(state.household.baby_meal_enabled)}:${state.household.baby_meal_gap}`
-}
-
-function clearPlannerCache() {
-  state.plannerCache.clear()
-}
 
 function init() {
   supabase.auth.onAuthStateChange((event, session) => {
@@ -578,10 +495,6 @@ function sortSuggestionHistory(items, isAdmin) {
   })
 }
 
-function currentTimestamp() {
-  return new Date().toISOString()
-}
-
 let suggestionMutationSeq = 0
 
 function noteSuggestionMutation() {
@@ -1005,30 +918,6 @@ function restoreSuggestionPosition(suggestionId, action, previousTop) {
     const currentTop = article.getBoundingClientRect().top
     window.scrollBy({ top: currentTop - previousTop, left: 0, behavior: 'auto' })
     article.querySelector(`[data-action="${action}"]`)?.focus({ preventScroll: true })
-  })
-}
-
-function captureViewport(anchorSelector) {
-  const anchor = document.querySelector(anchorSelector)
-  return {
-    anchorSelector,
-    anchorTop: anchor?.getBoundingClientRect().top ?? null,
-    scrollY: window.scrollY,
-  }
-}
-
-function restoreViewport(ctx, focusSelector) {
-  requestAnimationFrame(() => {
-    const anchor = ctx.anchorSelector ? document.querySelector(ctx.anchorSelector) : null
-    if (anchor && ctx.anchorTop != null) {
-      const delta = anchor.getBoundingClientRect().top - ctx.anchorTop
-      if (delta) window.scrollBy({ top: delta, left: 0, behavior: 'auto' })
-    } else {
-      window.scrollTo({ top: ctx.scrollY, behavior: 'auto' })
-    }
-    if (focusSelector) {
-      document.querySelector(focusSelector)?.focus({ preventScroll: true })
-    }
   })
 }
 
