@@ -2,6 +2,8 @@ import './styles.css'
 import { supabase, supabaseConfigError, unwrap } from './supabase.js'
 import { localISO, daysFrom, addDays, formatDay } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
+import { savedTheme, applyTheme, saveTheme } from './theme.js'
+import { showConfirmDialog, showPromptDialog } from './dialogs.js'
 
 const app = document.querySelector('#app')
 const standardCategories = ['breakfast', 'lunch_gravy', 'lunch_dry', 'dinner']
@@ -97,27 +99,6 @@ function themeStorageKey() {
   return state.user ? `mealPlannerTheme:${state.user.id}` : null
 }
 
-function savedTheme() {
-  const key = themeStorageKey()
-  if (!key) return 'system'
-  const theme = localStorage.getItem(key)
-  return ['system', 'light', 'dark'].includes(theme) ? theme : 'system'
-}
-
-function applyTheme(theme) {
-  const selectedTheme = ['system', 'light', 'dark'].includes(theme) ? theme : 'system'
-  if (selectedTheme === 'system') document.documentElement.removeAttribute('data-theme')
-  else document.documentElement.dataset.theme = selectedTheme
-}
-
-function saveTheme(theme) {
-  const key = themeStorageKey()
-  if (!key) return
-  const selectedTheme = ['system', 'light', 'dark'].includes(theme) ? theme : 'system'
-  localStorage.setItem(key, selectedTheme)
-  applyTheme(selectedTheme)
-}
-
 function plannerCacheKey(startDate, dayCount) {
   return `${state.household.id}:${startDate}:${dayCount}:${state.household.gap}:${Number(state.household.baby_meal_enabled)}:${state.household.baby_meal_gap}`
 }
@@ -179,7 +160,7 @@ async function acceptSession(session) {
     renderLogin()
     return
   }
-  applyTheme(savedTheme())
+  applyTheme(savedTheme(themeStorageKey()))
 
   try {
     const bootstrap = unwrap(
@@ -2132,63 +2113,6 @@ async function restoreDeletedRecipe(event) {
     toast(errorMessage(error), 'error')
   }
 }
-function showConfirmDialog({
-  title,
-  message,
-  confirmLabel = 'Delete Permanently',
-  confirmClass = 'btn danger',
-}) {
-  return new Promise((resolve) => {
-    const d = document.createElement('dialog')
-    d.className = 'confirm-dialog'
-    d.innerHTML = `<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`
-    document.body.appendChild(d)
-    d.addEventListener(
-      'close',
-      () => {
-        const ok = d.returnValue === 'confirm'
-        d.remove()
-        resolve(ok)
-      },
-      { once: true },
-    )
-    d.showModal()
-  })
-}
-function showPromptDialog({
-  title,
-  label,
-  value = '',
-  confirmLabel = 'Save',
-  confirmClass = 'btn',
-}) {
-  return new Promise((resolve) => {
-    const d = document.createElement('dialog')
-    d.className = 'confirm-dialog'
-    d.innerHTML = `<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><label>${escapeHtml(label)}<input name="value" maxlength="64" autocomplete="off" value="${escapeHtml(value)}"></label><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`
-    document.body.appendChild(d)
-    const input = d.querySelector('input[name="value"]')
-    d.addEventListener(
-      'close',
-      () => {
-        const accepted = d.returnValue === 'confirm'
-        const next = accepted ? input.value : null
-        d.remove()
-        resolve(next)
-      },
-      { once: true },
-    )
-    input.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return
-      event.preventDefault()
-      d.returnValue = 'confirm'
-      d.close()
-    })
-    d.showModal()
-    input.focus()
-    input.select()
-  })
-}
 async function permanentlyDeleteMeal(event) {
   const id = event.currentTarget.dataset.deleteMeal
   const item = state.meals.find((m) => m.id === id)
@@ -2512,7 +2436,7 @@ async function saveBabyMealEnabled(event) {
 }
 function renderSettingsContent() {
   const isAdmin = state.membership.role === 'admin'
-  const theme = savedTheme()
+  const theme = savedTheme(themeStorageKey())
   return `
     <section class="settings-panel stack">
       <label class="settings-control-row" for="theme-select"><span>Theme</span><select id="theme-select" aria-label="Theme">
@@ -2572,7 +2496,7 @@ function renderSettingsContent() {
 function bindSettingsEvents() {
   const isAdmin = state.membership.role === 'admin'
   document.querySelector('#theme-select')?.addEventListener('change', (event) => {
-    saveTheme(event.currentTarget.value)
+    saveTheme(themeStorageKey(), event.currentTarget.value)
   })
   document
     .querySelector('#household-sign-out')
