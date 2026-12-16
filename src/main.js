@@ -905,7 +905,13 @@ async function suggestionAction(event) {
   const suggestion = state.suggestions.find(x => x.id === id)
   try {
     if (button.dataset.action === 'withdraw') {
-      if (!confirm('Withdraw this suggestion?')) return
+      if (!await showConfirmDialog({
+        title: 'Withdraw this suggestion?',
+        message: 'It moves to your history and cannot be resubmitted. This cannot be undone.',
+        confirmLabel: 'Withdraw',
+        confirmClass: 'btn caution'
+      })) return
+      setBusy(button, true, 'Withdrawing...')
       unwrap(await supabase.rpc('withdraw_meal_suggestion', { requested_suggestion_id: id }))
       patchSuggestion(state.suggestions, id, {
         status: 'withdrawn',
@@ -919,6 +925,7 @@ async function suggestionAction(event) {
     toast('Suggestion updated.')
     updateSuggestionAttentionFromState()
     await renderSuggestionsSection()
+    document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({ preventScroll: true })
   } catch (error) {
     setBusy(button, false)
     toast(errorMessage(error), 'error')
@@ -1378,7 +1385,12 @@ async function recipeSuggestionAction(event) {
   const id = button.closest('[data-recipe-suggestion]').dataset.recipeSuggestion
   const suggestion = state.recipeSuggestions.find(item => item.id === id)
   if (button.dataset.recipeAction === 'withdraw') {
-    if (!confirm('Withdraw this suggestion?')) return
+    if (!await showConfirmDialog({
+      title: 'Withdraw this suggestion?',
+      message: 'It moves to your history and cannot be resubmitted. This cannot be undone.',
+      confirmLabel: 'Withdraw',
+      confirmClass: 'btn caution'
+    })) return
     setBusy(button, true, 'Withdrawing...')
     try {
       unwrap(await supabase.rpc('withdraw_recipe_suggestion', { requested_suggestion_id: id }))
@@ -1592,6 +1604,7 @@ function bindMealCategoryEvents(root){root.querySelectorAll('[data-catalog-toggl
 async function restoreDeletedMeal(event){const id=event.currentTarget.dataset.restoreMeal;const meal=state.meals.find(m=>m.id===id);if(meal?.category==='baby_meal'&&!state.household.baby_meal_enabled){toast('Enable Baby Meal in Settings before restoring.','error');return}const viewport=captureViewport('[data-manage-toggle="meals"]');try{unwrap(await supabase.rpc('restore_meal',{requested_meal_id:id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal restored.');await renderCatalog();restoreViewport(viewport,'[data-manage-toggle="meals"]')}catch(error){toast(errorMessage(error),'error')}}
 async function restoreDeletedRecipe(event){const viewport=captureViewport('[data-manage-toggle="recipes"]');try{unwrap(await supabase.rpc('restore_recipe',{requested_recipe_id:event.currentTarget.dataset.restoreRecipe}));state.recipesLoaded=false;toast('Recipe restored.');await renderRecipesSection(true);restoreViewport(viewport,'[data-manage-toggle="recipes"]')}catch(error){toast(errorMessage(error),'error')}}
 function showConfirmDialog({title,message,confirmLabel='Delete Permanently',confirmClass='btn danger'}){return new Promise(resolve=>{const d=document.createElement('dialog');d.className='confirm-dialog';d.innerHTML=`<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`;document.body.appendChild(d);d.addEventListener('close',()=>{const ok=d.returnValue==='confirm';d.remove();resolve(ok)},{once:true});d.showModal()})}
+function showPromptDialog({title,label,value='',confirmLabel='Save',confirmClass='btn'}){return new Promise(resolve=>{const d=document.createElement('dialog');d.className='confirm-dialog';d.innerHTML=`<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><label>${escapeHtml(label)}<input name="value" maxlength="64" autocomplete="off" value="${escapeHtml(value)}"></label><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`;document.body.appendChild(d);const input=d.querySelector('input[name="value"]');d.addEventListener('close',()=>{const accepted=d.returnValue==='confirm';const next=accepted?input.value:null;d.remove();resolve(next)},{once:true});input.addEventListener('keydown',event=>{if(event.key!=='Enter')return;event.preventDefault();d.returnValue='confirm';d.close()});d.showModal();input.focus();input.select()})}
 async function permanentlyDeleteMeal(event){const id=event.currentTarget.dataset.deleteMeal;const item=state.meals.find(m=>m.id===id);if(!item||!await showConfirmDialog({title:'Permanently delete meal?',message:`“${item.name}” and linked historical records will be removed. This cannot be undone.`}))return;const viewport=captureViewport('[data-manage-toggle="meals"]');try{unwrap(await supabase.rpc('permanently_delete_meal',{requested_meal_id:id}));state.mealsLoaded=false;clearPlannerCache();toast('Meal permanently deleted.');await renderCatalog();restoreViewport(viewport,'[data-manage-toggle="meals"]')}catch(error){toast(errorMessage(error),'error')}}
 async function permanentlyDeleteRecipe(event){const id=event.currentTarget.dataset.deleteRecipe;const item=state.recipes.find(r=>r.id===id);if(!item||!await showConfirmDialog({title:'Permanently delete recipe?',message:`“${item.name}” and linked suggestion records will be removed. This cannot be undone.`}))return;const viewport=captureViewport('[data-manage-toggle="recipes"]');try{unwrap(await supabase.rpc('permanently_delete_recipe',{requested_recipe_id:id}));state.recipesLoaded=false;toast('Recipe permanently deleted.');await renderRecipesSection(true);restoreViewport(viewport,'[data-manage-toggle="recipes"]')}catch(error){toast(errorMessage(error),'error')}}
 async function confirmScopedRecycleClear(event){const scope=event.currentTarget.dataset.clearRecycleScope;const count=scope==='meals'?state.meals.filter(m=>!m.is_active).length:state.recipes.filter(r=>!r.is_active).length;if(!await showConfirmDialog({title:`Delete all recycled ${scope}?`,message:`This permanently removes ${count} recycled ${scope} and linked records. This cannot be undone.`,confirmLabel:'Delete All Permanently'}))return;const anchor=scope==='recipes'?'[data-manage-toggle="recipes"]':'[data-manage-toggle="meals"]';const viewport=captureViewport(anchor);try{const result=unwrap(await supabase.rpc('clear_recycle_bin',{requested_household_id:state.household.id,requested_scope:scope}));state.mealsLoaded=false;state.recipesLoaded=false;clearPlannerCache();toast(`Deleted ${result[scope]||0} recycled ${scope}.`);if(scope==='recipes')await renderRecipesSection(true);else await renderCatalog();restoreViewport(viewport,anchor)}catch(error){toast(errorMessage(error),'error')}}
@@ -1665,13 +1678,14 @@ async function toggleRecycle(event){
 }
 
 async function renameMeal(event){
-  const meal=state.meals.find(x=>x.id===event.currentTarget.dataset.rename)
+  const trigger=event.currentTarget
+  const meal=state.meals.find(x=>x.id===trigger.dataset.rename)
   if(!meal)return
-  const name=prompt('Meal name',meal.name)
+  const name=await showPromptDialog({title:'Rename meal',label:'Meal name',value:meal.name,confirmLabel:'Rename'})
   if(name===null)return
   const trimmed=name.trim()
   if(!trimmed||trimmed.length>64){toast('Meal name must be 1-64 characters.','error');return}
-  const previousTop=event.currentTarget.closest('.list-item')?.getBoundingClientRect().top??null
+  const previousTop=trigger.closest('.list-item')?.getBoundingClientRect().top??null
   try{
     const updated=unwrap(await supabase.from('meals').update({name:trimmed}).eq('id',meal.id).eq('household_id',state.household.id).select('id,name,updated_at').single())
     meal.name=updated.name
