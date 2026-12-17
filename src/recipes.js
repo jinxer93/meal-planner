@@ -108,7 +108,8 @@ export function recipeMatchesSearch(recipe, query) {
 }
 export function renderRecipeCard(r) {
   const admin = state.membership.role === 'admin'
-  return `<section class="card catalog-section" data-recipe="${r.id}"><div class="recipe-title-row"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="false"><h2>${escapeHtml(r.name)}</h2></button><button class="btn ghost small recipe-share-button share-button" type="button" data-share-recipe="${r.id}" aria-label="Share ${escapeHtml(r.name)}" title="Share"><svg class="share-icon share-icon--ios" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 10H5.5A1.5 1.5 0 0 0 4 11.5v7A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg><svg class="share-icon share-icon--android" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="2.5" fill="currentColor"></circle><circle cx="6" cy="12" r="2.5" fill="currentColor"></circle><circle cx="18" cy="19" r="2.5" fill="currentColor"></circle><path d="M8.2 10.8 15.8 6.3M8.2 13.2l7.6 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button></div><div class="catalog-section-content stack" hidden><h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n', '<br>')}</div>${r.notes ? `<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n', '<br>')}</div>` : ''}${admin ? `<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn caution small" type="button" data-recycle-recipe="${r.id}">Delete</button></div>` : ''}</div></section>`
+  const open = state.expandedRecipes.has(r.id)
+  return `<section class="card catalog-section" data-recipe="${r.id}"><div class="recipe-title-row"><button class="catalog-section-heading" type="button" data-recipe-toggle="${r.id}" aria-expanded="${open}"><h2>${escapeHtml(r.name)}</h2></button><button class="btn ghost small recipe-share-button share-button" type="button" data-share-recipe="${r.id}" aria-label="Share ${escapeHtml(r.name)}" title="Share"><svg class="share-icon share-icon--ios" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 10H5.5A1.5 1.5 0 0 0 4 11.5v7A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg><svg class="share-icon share-icon--android" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="2.5" fill="currentColor"></circle><circle cx="6" cy="12" r="2.5" fill="currentColor"></circle><circle cx="18" cy="19" r="2.5" fill="currentColor"></circle><path d="M8.2 10.8 15.8 6.3M8.2 13.2l7.6 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button></div><div class="catalog-section-content stack" ${open ? '' : 'hidden'}><h4>Ingredients</h4>${renderIngredients(r.ingredients)}<h4>Method</h4><div>${escapeHtml(r.method).replaceAll('\n', '<br>')}</div>${r.notes ? `<h4>Notes</h4><div>${escapeHtml(r.notes).replaceAll('\n', '<br>')}</div>` : ''}${admin ? `<div class="row wrap recipe-actions"><button class="btn ghost small" type="button" data-edit-recipe="${r.id}">Edit</button><button class="btn caution small" type="button" data-recycle-recipe="${r.id}">Delete</button></div>` : ''}</div></section>`
 }
 export function renderRecipeList() {
   const active = state.recipes
@@ -254,8 +255,11 @@ export async function copyRecipeToClipboard(text) {
 }
 export function toggleRecipeDisclosure(event) {
   const button = event.currentTarget
+  const id = button.dataset.recipeToggle
   const content = button.closest('[data-recipe]').querySelector('.catalog-section-content')
   const opening = button.getAttribute('aria-expanded') !== 'true'
+  if (opening) state.expandedRecipes.add(id)
+  else state.expandedRecipes.delete(id)
   button.setAttribute('aria-expanded', String(opening))
   content.hidden = !opening
 }
@@ -319,6 +323,7 @@ export async function toggleRecipeRecycle(event) {
   try {
     unwrap(await supabase.rpc('recycle_recipe', { requested_recipe_id: recipe.id }))
     state.recipesLoaded = false
+    state.expandedRecipes.delete(recipe.id)
     toast('Moved to Recently Deleted.')
     await renderRecipesSection(true)
     restoreViewport(viewport, '[data-manage-toggle="recipes"]')
@@ -719,6 +724,7 @@ export async function permanentlyDeleteRecipe(event) {
   try {
     unwrap(await supabase.rpc('permanently_delete_recipe', { requested_recipe_id: id }))
     state.recipesLoaded = false
+    state.expandedRecipes.delete(id)
     toast('Recipe permanently deleted.')
     await renderRecipesSection(true)
     restoreViewport(viewport, '[data-manage-toggle="recipes"]')

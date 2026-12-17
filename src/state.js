@@ -41,6 +41,7 @@ export const state = {
   suggestionsNeedAttention: false,
   recipeSearch: '',
   mealSearch: '',
+  expandedRecipes: new Set(),
 }
 
 export const categoryLabels = {

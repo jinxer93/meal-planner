@@ -59,6 +59,7 @@ function resetAppData() {
   state.suggestionsNeedAttention = false
   state.recipeSearch = ''
   state.mealSearch = ''
+  state.expandedRecipes = new Set()
   state.startDate = localISO()
   state.plannerDayCount = 4
   state.view = 'planner'
