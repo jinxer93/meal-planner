@@ -9,7 +9,7 @@ import {
   mergeSelections,
   mergeAvailability,
 } from './planner.js'
-import { renderCatalog } from './catalog.js'
+import { renderCatalog } from './manage.js'
 
 const app = document.querySelector('#app')
 

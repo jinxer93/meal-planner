@@ -19,7 +19,7 @@ import {
   renderRecipeAddSection,
   renderRecipeSuggestionHistoryList,
 } from './recipes.js'
-import { renderCatalog } from './catalog.js'
+import { renderCatalog } from './manage.js'
 import { renderLogin, renderShell, loadView } from './shell.js'
 
 const app = document.querySelector('#app')
