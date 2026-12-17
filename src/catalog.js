@@ -1,0 +1,190 @@
+import { supabase, unwrap } from './supabase.js'
+import { escapeHtml, toast, errorMessage } from './ui.js'
+import { showConfirmDialog } from './dialogs.js'
+import {
+  state,
+  allMealCategories,
+  titleCase,
+  scrollBehavior,
+  captureViewport,
+  restoreViewport,
+  clearPlannerCache,
+} from './state.js'
+import { suggestionNeedsAttention, updatePendingSuggestionButton } from './suggestion-core.js'
+import {
+  renderCatalogDisclosure,
+  renderMealCategoryResults,
+  bindMealCategoryEvents,
+  toggleCatalogDisclosure,
+} from './meal-catalog.js'
+import { ensureSuggestionData, renderSuggestionsSection } from './suggestions.js'
+import {
+  ensureRecipes,
+  ensureRecipeSuggestions,
+  renderRecipesSection,
+  confirmScopedRecycleClear,
+} from './recipes.js'
+import { renderSettingsContent, bindSettingsEvents } from './settings.js'
+
+export async function loadMeals(force = false) {
+  if (state.mealsLoaded && !force) return
+  const epoch = state.authEpoch
+  const meals = unwrap(
+    await supabase
+      .from('meals')
+      .select('id,household_id,category,name,is_active,recycled_at,created_at')
+      .eq('household_id', state.household.id)
+      .order('name'),
+  )
+  if (epoch !== state.authEpoch) return
+  state.meals = meals
+  state.mealsLoaded = true
+}
+
+export function startManagePreloads() {
+  requestAnimationFrame(() => {
+    void Promise.allSettled([ensureRecipes(), ensureSuggestionData(), ensureRecipeSuggestions()])
+  })
+}
+
+export function renderManageDisclosure(key, label, content) {
+  const open = state.manageOpenSections.has(key)
+  return `<section class="card catalog-section"><button class="catalog-section-heading" type="button" data-manage-toggle="${key}" aria-expanded="${open}"><h2>${escapeHtml(label)}</h2></button><div id="manage-${key}" class="catalog-section-content" ${open ? '' : 'hidden'}>${content}</div></section>`
+}
+export function renderMealsCatalog(isAdmin) {
+  const deleted = state.meals.filter((m) => !m.is_active)
+  return `<input id="meal-search" class="catalog-search" type="search" value="${escapeHtml(state.mealSearch)}" placeholder="Search meals" aria-label="Search meals" autocomplete="off"><div id="meal-category-results" class="stack">${renderMealCategoryResults(isAdmin)}</div>${deleted.length ? renderCatalogDisclosure('deleted-meals', 'Recently Deleted', renderDeletedMeals(deleted, isAdmin)) : ''}${renderCatalogDisclosure('suggestions', 'Add Meal', '')}`
+}
+export function renderDeletedMeals(meals, isAdmin) {
+  const groups = allMealCategories
+    .map((category) => {
+      const rows = meals
+        .filter((m) => m.category === category)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+      if (!rows.length) return ''
+      return `<div class="deleted-group stack"><h3>${escapeHtml(titleCase(category))}</h3><div class="list">${rows.map((m) => `<div class="list-item row space"><strong>${escapeHtml(m.name)}</strong>${isAdmin ? `<div class="row wrap"><button class="btn secondary small" data-restore-meal="${m.id}" ${category === 'baby_meal' && !state.household.baby_meal_enabled ? 'disabled title="Enable Baby Meal in Settings before restoring"' : ''}>Restore</button><button class="btn caution small" data-delete-meal="${m.id}">Delete</button></div>` : ''}</div>`).join('')}</div></div>`
+    })
+    .join('')
+  return `${groups}${isAdmin ? '<button class="btn caution recycle-delete-all" type="button" data-clear-recycle-scope="meals">Delete All Permanently</button>' : ''}`
+}
+
+export async function toggleManageDisclosure(e) {
+  const b = e.currentTarget,
+    key = b.dataset.manageToggle,
+    content = b.nextElementSibling,
+    opening = !state.manageOpenSections.has(key)
+  if (opening) state.manageOpenSections.add(key)
+  else state.manageOpenSections.delete(key)
+  b.setAttribute('aria-expanded', String(opening))
+  content.hidden = !opening
+  if (opening && key === 'recipes') await renderRecipesSection()
+  if (opening && (key === 'meals' || key === 'settings'))
+    requestAnimationFrame(() =>
+      b.closest('.catalog-section')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }),
+    )
+}
+
+export async function renderCatalog() {
+  await loadMeals()
+  const isAdmin = state.membership.role === 'admin'
+  document.querySelector('#view').innerHTML =
+    `${renderManageDisclosure('recipes', 'Recipes', '<div class="empty">Loading...</div>')}${renderManageDisclosure('meals', 'Meals', renderMealsCatalog(isAdmin))}${renderManageDisclosure('settings', 'Settings', renderSettingsContent())}<button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention ? '' : 'hidden'}>Review Suggestions</button>`
+  document
+    .querySelectorAll('[data-manage-toggle]')
+    .forEach((b) => b.addEventListener('click', toggleManageDisclosure))
+  document
+    .querySelectorAll('#manage-recipes [data-catalog-toggle]')
+    .forEach((b) => b.addEventListener('click', toggleCatalogDisclosure))
+  document
+    .querySelector('#pending-suggestion-review')
+    ?.addEventListener('click', openPendingSuggestions)
+  bindMealsCatalogEvents()
+  bindSettingsEvents()
+  if (state.manageOpenSections.has('recipes')) await renderRecipesSection()
+  if (state.manageOpenSections.has('meals') && state.catalogOpenSections.has('suggestions'))
+    await renderSuggestionsSection()
+  startManagePreloads()
+  updatePendingSuggestionButton()
+}
+export async function openPendingSuggestions() {
+  await Promise.all([ensureSuggestionData(), ensureRecipeSuggestions()])
+  const mealPending = state.suggestions.some(suggestionNeedsAttention)
+  if (mealPending) {
+    state.manageOpenSections.add('meals')
+    state.catalogOpenSections.add('suggestions')
+    await renderCatalog()
+    document
+      .querySelector('#suggestion-history')
+      ?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+  } else {
+    state.manageOpenSections.add('recipes')
+    state.catalogOpenSections.add('add-recipes')
+    await renderCatalog()
+    document
+      .querySelector('#recipe-suggestion-history')
+      ?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+  }
+}
+
+export function bindMealsCatalogEvents() {
+  const root = document.querySelector('#manage-meals')
+  if (!root) return
+  root.querySelector('#meal-search')?.addEventListener('input', (event) => {
+    state.mealSearch = event.currentTarget.value
+    const results = root.querySelector('#meal-category-results')
+    if (results) results.innerHTML = renderMealCategoryResults(state.membership.role === 'admin')
+    bindMealCategoryEvents(root)
+  })
+  bindMealCategoryEvents(root)
+  root
+    .querySelectorAll('[data-restore-meal]')
+    .forEach((b) => b.addEventListener('click', restoreDeletedMeal))
+  root
+    .querySelectorAll('[data-delete-meal]')
+    .forEach((b) => b.addEventListener('click', permanentlyDeleteMeal))
+  root
+    .querySelectorAll('[data-clear-recycle-scope]')
+    .forEach((b) => b.addEventListener('click', confirmScopedRecycleClear))
+}
+export async function restoreDeletedMeal(event) {
+  const id = event.currentTarget.dataset.restoreMeal
+  const meal = state.meals.find((m) => m.id === id)
+  if (meal?.category === 'baby_meal' && !state.household.baby_meal_enabled) {
+    toast('Enable Baby Meal in Settings before restoring.', 'error')
+    return
+  }
+  const viewport = captureViewport('[data-manage-toggle="meals"]')
+  try {
+    unwrap(await supabase.rpc('restore_meal', { requested_meal_id: id }))
+    state.mealsLoaded = false
+    clearPlannerCache()
+    toast('Meal restored.')
+    await renderCatalog()
+    restoreViewport(viewport, '[data-manage-toggle="meals"]')
+  } catch (error) {
+    toast(errorMessage(error), 'error')
+  }
+}
+export async function permanentlyDeleteMeal(event) {
+  const id = event.currentTarget.dataset.deleteMeal
+  const item = state.meals.find((m) => m.id === id)
+  if (
+    !item ||
+    !(await showConfirmDialog({
+      title: 'Permanently delete meal?',
+      message: `“${item.name}” and linked historical records will be removed. This cannot be undone.`,
+    }))
+  )
+    return
+  const viewport = captureViewport('[data-manage-toggle="meals"]')
+  try {
+    unwrap(await supabase.rpc('permanently_delete_meal', { requested_meal_id: id }))
+    state.mealsLoaded = false
+    clearPlannerCache()
+    toast('Meal permanently deleted.')
+    await renderCatalog()
+    restoreViewport(viewport, '[data-manage-toggle="meals"]')
+  } catch (error) {
+    toast(errorMessage(error), 'error')
+  }
+}
