@@ -2,7 +2,8 @@ import { supabase, unwrap } from './supabase.js'
 import { localISO } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 import { savedTheme, saveTheme } from './theme.js'
-import { showConfirmDialog } from './dialogs.js'
+import { showConfirmDialog, bindDialogFocusTrap } from './dialogs.js'
+import { noteSuggestionMutation } from './suggestion-core.js'
 import {
   state,
   themeStorageKey,
@@ -183,6 +184,10 @@ function confirmCleanup(kind) {
   const title = document.querySelector('#cleanup-title')
   const message = document.querySelector('#cleanup-message')
   const yes = document.querySelector('#cleanup-yes')
+  if (dialog && dialog.dataset.focusTrapBound !== '1') {
+    bindDialogFocusTrap(dialog)
+    dialog.dataset.focusTrapBound = '1'
+  }
 
   if (kind === 'recycle') {
     title.textContent = 'Clear Recycle Bin?'
@@ -223,6 +228,9 @@ function confirmCleanup(kind) {
             requested_household_id: state.household.id,
           }),
         )
+        noteSuggestionMutation()
+        state.suggestionsSectionLoaded = false
+        state.recipeSuggestionsLoaded = false
         toast(`Deleted ${count || 0} suggestion log item(s).`)
       } else {
         const count = unwrap(
@@ -231,6 +239,7 @@ function confirmCleanup(kind) {
             requested_today: localISO(),
           }),
         )
+        clearPlannerCache()
         toast(`Deleted ${count || 0} future plan selection(s).`)
       }
       state.manageOpenSections.add('settings')

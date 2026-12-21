@@ -140,6 +140,7 @@ export function renderSlot(date, category) {
 export async function saveSelection(event) {
   const select = event.currentTarget
   const { date, category } = select.dataset
+  if (!select.isConnected || document.querySelector(`#slot-${date}-${category}`) !== select) return
   const previous = currentSelection(date, category)?.meal_id || ''
   let result = null
   select.disabled = true

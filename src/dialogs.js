@@ -1,5 +1,30 @@
 import { escapeHtml } from './ui.js'
 
+export function bindDialogFocusTrap(dialog) {
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return
+    const focusable = [
+      ...dialog.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]',
+      ),
+    ].filter((element) => element.getClientRects().length)
+    if (!focusable.length) return
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    const active = document.activeElement
+    if (!dialog.contains(active)) {
+      event.preventDefault()
+      first.focus()
+    } else if (event.shiftKey && active === first) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault()
+      first.focus()
+    }
+  })
+}
+
 export function showConfirmDialog({
   title,
   message,
@@ -11,6 +36,7 @@ export function showConfirmDialog({
     d.className = 'confirm-dialog'
     d.innerHTML = `<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`
     document.body.appendChild(d)
+    bindDialogFocusTrap(d)
     d.addEventListener(
       'close',
       () => {
@@ -36,6 +62,7 @@ export function showPromptDialog({
     d.className = 'confirm-dialog'
     d.innerHTML = `<form method="dialog" class="stack"><h2>${escapeHtml(title)}</h2><label>${escapeHtml(label)}<input name="value" maxlength="64" autocomplete="off" value="${escapeHtml(value)}"></label><div class="row confirm-actions"><button class="btn ghost" value="cancel">Cancel</button><button class="${escapeHtml(confirmClass)}" value="confirm">${escapeHtml(confirmLabel)}</button></div></form>`
     document.body.appendChild(d)
+    bindDialogFocusTrap(d)
     const input = d.querySelector('input[name="value"]')
     d.addEventListener(
       'close',
