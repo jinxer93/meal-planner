@@ -113,7 +113,11 @@ ${days
     })
     select.addEventListener('blur', () => {
       if (engagedSelect === select) engagedSelect = null
-      if (select.optionsHeld && select.isConnected) populatePlannerOptions(currentRows)
+      if (!select.optionsHeld) return
+      // Wait for focus to settle, so that a dropdown opened next counts as in use.
+      setTimeout(() => {
+        if (select.isConnected) populatePlannerOptions(currentRows)
+      })
     })
   })
 
@@ -165,16 +169,19 @@ export function populatePlannerOptions(availableRows) {
             `<option value="${row.meal_id}" ${row.meal_id === current?.meal_id ? 'selected' : ''}>${escapeHtml(row.meal_name)}</option>`,
         )
         .join('')
-    if (select.optionsHtml !== html) {
-      if (select === engagedSelect && isPlannerEngaged()) {
-        select.optionsHeld = true
-        return
-      }
+    const value = current?.meal_id || ''
+    const optionsChanged = select.optionsHtml !== html
+    // Never write to a dropdown in use, as that can disturb its open menu. It updates on blur.
+    if (select === engagedSelect && isPlannerEngaged()) {
+      select.optionsHeld = optionsChanged || select.value !== value
+      return
+    }
+    if (optionsChanged) {
       select.innerHTML = html
       select.optionsHtml = html
     }
     select.optionsHeld = false
-    select.value = current?.meal_id || ''
+    if (select.value !== value) select.value = value
   })
 }
 
