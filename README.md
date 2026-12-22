@@ -216,3 +216,9 @@ Recipes and meals are not hard-deleted from the catalog. Admins use `recycle_mea
 - No past-date browsing or planner history before today.
 - No real-time subscriptions. Changes from other devices load in the background when the app regains focus or Plan is opened, at most every 30 seconds. Open Manage lists redraw the next time Manage is opened.
 - Signing out affects only the current device.
+
+## License
+
+Copyright (C) 2026 Jinxer
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
