@@ -8,9 +8,8 @@ restoring it after a live test. Nothing here ships in the frontend bundle.
 - **Restore** is a generated SQL file run in the Supabase SQL Editor as the
   database owner, inside one transaction.
 
-The files under `supabase/upgrades/` and the hardening migration change only
-functions and grants, so snapshots taken before or after them are
-interchangeable.
+The hardening migration changes only functions and grants, so snapshots taken
+before or after it are interchangeable.
 
 ## What is included
 
@@ -88,34 +87,19 @@ Any failure rolls the whole restore back. The **dry-run** version ends in
 Run the SQL in the **Supabase SQL Editor as the database owner**. Never as
 `anon` or `authenticated`.
 
-## Deploy and revert runbook
+## Deploying a database change
 
-### Before deploying a database change
-
-1. Run `supabase/ops/live_schema.sql` and check the table/column/function
-   output. Confirm both auth accounts still exist.
-2. Export a snapshot with `--label pre-deploy`.
-3. Generate the dry-run SQL and execute it in the SQL Editor. It should reach
+1. Export a snapshot with `--label pre-deploy`.
+2. Generate the dry-run SQL and execute it in the SQL Editor. It should reach
    the row-count verification and roll back.
+3. Run the new migration, then `supabase/tests/database_tests.sql`.
+4. Deploy the frontend.
 
-### Deploy
-
-4. Run the new migration, then `supabase/tests/database_tests.sql`, then deploy
-   the frontend.
-
-### Revert
-
-5. Optionally export a `post-test` snapshot if the tested state is worth keeping.
-6. Restore the `pre-deploy` snapshot with the commit SQL if data must go back.
-7. Redeploy the previous frontend. If it predates
-   `supabase/upgrades/2026-12-10.sql`, also run
-   `supabase/ops/rollback_clear_future_plans.sql`; re-run section 3 of that
-   upgrade before deploying a current frontend again.
+If the data must go back, restore the `pre-deploy` snapshot with the commit SQL.
 
 ## Restore limitations
 
-- Data only: function definitions and grants are handled by the upgrade and the
-  rollback file. A full database rollback still relies on Supabase backups or
+- Data only: function definitions and grants come from the migrations. A full database rollback still relies on Supabase backups or
   PITR.
 - Auth users are not modified. Deleting and recreating an account changes its
   UUID and the restore will refuse to run until the ids are reconciled.

@@ -39,21 +39,21 @@ meal-planner/
 ├── test/                      # unit tests (npm test)
 └── supabase/
     ├── migrations/            # baseline, then later migrations
-    ├── upgrades/              # brings pre-baseline databases up to the baseline
     ├── ops/                   # snapshot and restore guide
     └── tests/database_tests.sql
 ```
 
-## Windows users
+## Requirements
 
-See `WINDOWS_SETUP.md`. The project includes `setup-windows.ps1`, `start-windows.ps1`, and `start-windows.cmd`; Bash and WSL are not required.
+- Node.js 20.19+ or 22.12+
+- A Supabase project
 
 ## 1. Create Supabase project
 
 1. Create a Supabase project.
 2. Open **SQL Editor**.
-3. On a fresh project, run every file in `supabase/migrations/` in filename order.
-   For an existing database, do not run the baseline. Run `supabase/upgrades/2026-12-10.sql` if it has not been applied, then the migrations dated after the baseline.
+3. Run every file in `supabase/migrations/` in filename order.
+   When updating an existing database, run only the migrations it does not have yet; never re-run the baseline.
 4. Under **Authentication > Providers > Email**, enable email/password.
 5. Under Auth configuration, disable public new-user sign-up after creating the two approved accounts.
 6. Never place the service-role key in this frontend.
@@ -148,6 +148,10 @@ Connect the Git repository to Cloudflare Pages and configure:
 Do not add a service-role key.
 
 The security headers in `public/_headers` are applied by Cloudflare Pages only. Vercel ignores that file, so configure the same headers in `vercel.json` if you deploy there.
+
+## Backup and restore
+
+See [supabase/ops/README.md](supabase/ops/README.md) for exporting a data snapshot and restoring it.
 
 ## App behavior
 

@@ -1,11 +1,10 @@
 # Dependencies and build output
 dist/
 node_modules/
-.next/
 
 # Local environment configuration
-.env
-.env.local
+.env*
+!.env.example
 
 # Editors and operating systems
 .vscode/
@@ -21,7 +20,7 @@ Thumbs.db
 *.before-*
 *.broken-*
 *.backup
-*.bak
+.tmp/
 
 # Local data snapshots and generated restores (contain personal data)
 backups/

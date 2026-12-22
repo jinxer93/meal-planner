@@ -2,8 +2,7 @@
 -- Consolidated baseline migration (fresh installs only)
 --
 -- This file represents the effective current schema in a single pass.
--- Do NOT run it against an existing database; apply the upgrade definitions
--- separately for existing deployments. Future schema changes belong in new
+-- Do NOT run it against an existing database. Future schema changes belong in new
 -- timestamped migration files, not in this baseline.
 
 begin;

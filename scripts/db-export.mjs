@@ -6,7 +6,7 @@
 // database password are used.
 //
 // Usage:
-//   node scripts/db-export.mjs --label pre-deepseek --branch test --commit 224b6c2
+//   node scripts/db-export.mjs --label pre-deploy
 //
 // Environment (read from .env.local unless already set):
 //   VITE_SUPABASE_URL

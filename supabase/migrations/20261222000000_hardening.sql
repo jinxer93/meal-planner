@@ -1,7 +1,6 @@
 -- Permission and validation hardening.
 --
--- Fresh install: run after 20261210000000_baseline.sql.
--- Existing database: run after supabase/upgrades/2026-12-10.sql.
+-- Run after 20261210000000_baseline.sql.
 -- Safe to run more than once. No data is changed.
 
 begin;
