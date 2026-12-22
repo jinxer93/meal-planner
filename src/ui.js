@@ -35,13 +35,14 @@ export function errorMessage(error) {
 
   if (code === '23505') {
     if (detail.includes('meals_household_category_name_ci_unique')) {
-      return 'A meal with this name already exists in this category.'
+      return 'A meal with this name already exists in this category. Check Recently Deleted too.'
     }
     if (detail.includes('recipes_household_name_ci_unique')) {
-      return 'A recipe with this name already exists.'
+      return 'A recipe with this name already exists. Check Recently Deleted too.'
     }
     return 'A record with this name already exists.'
   }
+  if (code === 'PGRST116') return 'This item no longer exists or you cannot change it.'
   if (code === '23514') return 'One of the entered values is invalid.'
   if (code === '42501' || /permission denied/i.test(raw)) {
     return 'You do not have permission to do that.'

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { localISO, parseLocalISO, addDays, daysFrom, sevenDays, formatDay } from '../src/date.js'
+import { localISO, parseLocalISO, addDays, daysFrom, formatDay } from '../src/date.js'
 
 test('localISO uses local calendar parts', () => {
   assert.equal(localISO(new Date(2026, 0, 5)), '2026-01-05')
@@ -38,13 +38,6 @@ test('daysFrom returns consecutive dates', () => {
     '2027-01-02',
   ])
   assert.deepEqual(daysFrom('2026-05-10', 0), [])
-})
-
-test('sevenDays keeps its helper contract', () => {
-  const days = sevenDays('2026-06-01')
-  assert.equal(days.length, 7)
-  assert.equal(days[0], '2026-06-01')
-  assert.equal(days.at(-1), '2026-06-07')
 })
 
 test('formatDay renders a non-empty label for a local date', () => {

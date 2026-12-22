@@ -1,6 +1,6 @@
 import { escapeHtml } from './ui.js'
 
-export function bindDialogFocusTrap(dialog) {
+function bindDialogFocusTrap(dialog) {
   dialog.addEventListener('keydown', (event) => {
     if (event.key !== 'Tab') return
     const focusable = [

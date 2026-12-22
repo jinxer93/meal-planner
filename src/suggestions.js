@@ -30,69 +30,48 @@ export function ensureSuggestionData(force = false) {
     return state.suggestionLoadPromise
   }
 
-  const loadPromise = loadSuggestionData()
-    .then((applied) => {
-      if (applied) state.suggestionsSectionLoaded = true
-    })
-    .finally(() => {
-      if (state.suggestionLoadPromise === loadPromise) {
-        state.suggestionLoadPromise = null
-      }
-    })
+  const loadPromise = loadSuggestionData().finally(() => {
+    if (state.suggestionLoadPromise === loadPromise) {
+      state.suggestionLoadPromise = null
+    }
+  })
 
   state.suggestionLoadPromise = loadPromise
   return loadPromise
 }
 
-function startSuggestionPreload() {
-  requestAnimationFrame(() => {
-    void ensureSuggestionData().catch((error) => {
-      console.error('Could not preload suggestions.', error)
-    })
-  })
-}
-
 export async function loadSuggestionData() {
   const epoch = state.authEpoch
   const mutationSeq = suggestionMutationSeq
-  const suggestions = unwrap(
-    await supabase
+  const householdId = state.household.id
+  const [suggestionsResult, commentsResult, revisionsResult] = await Promise.all([
+    supabase
       .from('meal_suggestions')
       .select('*')
-      .eq('household_id', state.household.id)
+      .eq('household_id', householdId)
       .order('updated_at', { ascending: false }),
-  )
-  const ids = suggestions.map((x) => x.id)
-  if (!ids.length) {
-    if (epoch !== state.authEpoch || mutationSeq !== suggestionMutationSeq) return false
-    state.suggestions = suggestions
-    state.comments = []
-    state.revisions = []
-    updateSuggestionAttentionFromState()
-    return true
-  }
-  const [commentsResult, revisionsResult] = await Promise.all([
     supabase
       .from('meal_suggestion_comments')
       .select('*')
-      .eq('household_id', state.household.id)
-      .in('suggestion_id', ids)
+      .eq('household_id', householdId)
       .order('created_at'),
     supabase
       .from('meal_suggestion_revisions')
       .select('*')
-      .eq('household_id', state.household.id)
-      .in('suggestion_id', ids)
+      .eq('household_id', householdId)
       .order('revision'),
   ])
+  if (epoch !== state.authEpoch) return
+  const suggestions = unwrap(suggestionsResult)
   const comments = unwrap(commentsResult)
   const revisions = unwrap(revisionsResult)
-  if (epoch !== state.authEpoch || mutationSeq !== suggestionMutationSeq) return false
+  // Changed locally while loading: this response may be out of date.
+  if (mutationSeq !== suggestionMutationSeq) return loadSuggestionData()
   state.suggestions = suggestions
   state.comments = comments
   state.revisions = revisions
+  state.suggestionsSectionLoaded = true
   updateSuggestionAttentionFromState()
-  return true
 }
 
 export async function renderSuggestionsSection(forceLoad = false) {
@@ -435,6 +414,7 @@ export function showAdminReview(s) {
           approved_category: approvedCategory,
         }),
       )
+      state.meals = state.meals.filter((meal) => meal.id !== newMealId)
       state.meals.push({
         id: newMealId,
         household_id: state.household.id,

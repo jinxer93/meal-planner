@@ -31,6 +31,8 @@ export const state = {
   recipeSuggestionLoadPromise: null,
   manageOpenSections: new Set(),
   plannerCache: new Map(),
+  // Bumped by every local change that affects the planner, so slower reads can be discarded.
+  plannerVersion: 0,
   selections: [],
   suggestions: [],
   comments: [],
@@ -87,7 +89,7 @@ export function mealName(id) {
 
 export function memberDisplayName(userId) {
   if (userId === state.user.id) return 'You'
-  return state.members.find((member) => member.user_id === userId)?.display_name || 'Undefined'
+  return state.members.find((member) => member.user_id === userId)?.display_name || 'Former member'
 }
 
 export function themeStorageKey() {
@@ -99,6 +101,7 @@ export function plannerCacheKey(startDate, dayCount) {
 }
 
 export function clearPlannerCache() {
+  state.plannerVersion += 1
   state.plannerCache.clear()
 }
 
@@ -109,6 +112,7 @@ export function currentTimestamp() {
 export function captureViewport(anchorSelector) {
   const anchor = document.querySelector(anchorSelector)
   return {
+    view: state.view,
     anchorSelector,
     anchorTop: anchor?.getBoundingClientRect().top ?? null,
     scrollY: window.scrollY,
@@ -116,6 +120,7 @@ export function captureViewport(anchorSelector) {
 }
 
 export function restoreViewport(ctx, focusSelector) {
+  if (ctx.view !== state.view) return
   requestAnimationFrame(() => {
     const anchor = ctx.anchorSelector ? document.querySelector(ctx.anchorSelector) : null
     if (anchor && ctx.anchorTop != null) {

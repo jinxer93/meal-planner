@@ -6,8 +6,10 @@ import { savedTheme, applyTheme } from './theme.js'
 import {
   updateSuggestionAttentionFromState,
   updatePendingSuggestionButton,
+  suggestionMutationSeq,
 } from './suggestion-core.js'
 import { state, themeStorageKey, plannerCacheKey } from './state.js'
+import { renderPlanner, hasPendingPlannerSaves, isPlannerEngaged } from './planner.js'
 import { refresh } from './refresh.js'
 import {
   ensureSuggestionData,
@@ -20,7 +22,7 @@ import {
   renderRecipeSuggestionHistoryList,
 } from './recipes.js'
 import { renderCatalog } from './manage.js'
-import { renderLogin, renderShell, loadView } from './shell.js'
+import { renderLogin, renderShell, loadView, updateFooterAction } from './shell.js'
 
 const app = document.querySelector('#app')
 
@@ -80,20 +82,27 @@ async function acceptSession(session) {
   }
   applyTheme(savedTheme(themeStorageKey()))
 
+  const epoch = state.authEpoch
   try {
-    const bootstrap = unwrap(
-      await supabase.rpc('get_meal_planner_bootstrap', {
-        requested_start_date: state.startDate,
-        requested_days: 4,
-      }),
-    )
+    const bootstrap = await fetchBootstrap(state.startDate, 4)
+    if (epoch !== state.authEpoch) return
     applyBootstrap(bootstrap)
+    lastPlannerRefresh = Date.now()
     renderShell()
     await loadView()
     updatePendingSuggestionButton()
   } catch (error) {
-    renderFatal(error)
+    if (epoch === state.authEpoch) renderFatal(error)
   }
+}
+
+async function fetchBootstrap(startDate, days) {
+  return unwrap(
+    await supabase.rpc('get_meal_planner_bootstrap', {
+      requested_start_date: startDate,
+      requested_days: days,
+    }),
+  )
 }
 
 function applyBootstrap(data) {
@@ -110,6 +119,52 @@ function applyBootstrap(data) {
     selections: state.selections,
     availableRows: data.available_meals || [],
   })
+}
+
+const PLANNER_REFRESH_INTERVAL = 30_000
+let plannerRefreshInFlight = false
+let lastPlannerRefresh = 0
+
+// Picks up changes from other devices and a new day. Never blocks or dims the page.
+async function refreshPlannerData() {
+  if (!state.user || !state.household || document.visibilityState !== 'visible') return
+  if (plannerRefreshInFlight || hasPendingPlannerSaves()) return
+  const today = localISO()
+  const dateChanged = today !== state.startDate
+  if (!dateChanged && Date.now() - lastPlannerRefresh < PLANNER_REFRESH_INTERVAL) return
+  const { authEpoch, plannerVersion, plannerDayCount } = state
+  const mutationSeq = suggestionMutationSeq
+  plannerRefreshInFlight = true
+  lastPlannerRefresh = Date.now()
+  try {
+    const data = await fetchBootstrap(today, dateChanged ? 4 : plannerDayCount)
+    if (authEpoch !== state.authEpoch) return
+    const layoutChanged =
+      dateChanged || data.household.baby_meal_enabled !== state.household.baby_meal_enabled
+    if (
+      plannerVersion !== state.plannerVersion ||
+      plannerDayCount !== state.plannerDayCount ||
+      hasPendingPlannerSaves() ||
+      (layoutChanged && isPlannerEngaged())
+    ) {
+      // Superseded by something the user did. Try again at the next opportunity.
+      lastPlannerRefresh = 0
+      return
+    }
+    const attention = state.suggestionsNeedAttention
+    state.plannerCache.clear()
+    applyBootstrap(data)
+    if (mutationSeq !== suggestionMutationSeq) state.suggestionsNeedAttention = attention
+    updatePendingSuggestionButton()
+    // Manage keeps its current markup so that open forms are not lost.
+    if (state.view !== 'planner') return
+    await renderPlanner()
+    if (dateChanged) updateFooterAction()
+  } catch (error) {
+    console.error('Could not refresh the planner.', error)
+  } finally {
+    plannerRefreshInFlight = false
+  }
 }
 
 let suggestionRefreshInFlight = false
@@ -136,24 +191,33 @@ async function refreshSuggestionsOnReturn() {
   }
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') void refreshSuggestionsOnReturn()
-})
-window.addEventListener('focus', () => void refreshSuggestionsOnReturn())
+function refreshOnReturn() {
+  void refreshPlannerData()
+  void refreshSuggestionsOnReturn()
+}
+
+document.addEventListener('visibilitychange', refreshOnReturn)
+window.addEventListener('focus', refreshOnReturn)
 
 function renderFatal(error) {
+  const needsSetup =
+    Boolean(supabaseConfigError) || /household membership required/i.test(error?.message || '')
   const canRetry = Boolean(supabase) && Boolean(state.session)
-  app.innerHTML = `<main class="auth"><section class="card stack"><h1>Setup required</h1><p>${escapeHtml(errorMessage(error))}</p><div class="row wrap">${canRetry ? '<button id="retry" class="btn secondary">Retry</button>' : ''}<button id="sign-out" class="btn ghost">Sign out</button></div></section></main>`
+  app.innerHTML = `<main class="auth"><section class="card stack"><h1>${needsSetup ? 'Setup required' : 'Could not load'}</h1><p>${escapeHtml(errorMessage(error))}</p><div class="row wrap">${canRetry ? '<button id="retry" class="btn secondary">Retry</button>' : ''}<button id="sign-out" class="btn ghost">Sign out</button></div></section></main>`
   document.querySelector('#retry')?.addEventListener('click', (event) => {
     setBusy(event.currentTarget, true, 'Retrying...')
     acceptSession(state.session)
   })
-  document.querySelector('#sign-out').addEventListener('click', () => supabase?.auth.signOut())
+  document
+    .querySelector('#sign-out')
+    .addEventListener('click', () => supabase?.auth.signOut({ scope: 'local' }))
 }
 
 refresh.catalog = renderCatalog
 refresh.suggestions = renderSuggestionsSection
 refresh.recipeAdd = renderRecipeAddSection
+refresh.planner = refreshPlannerData
+refresh.view = loadView
 
 if (supabaseConfigError) {
   renderFatal(new Error(supabaseConfigError))

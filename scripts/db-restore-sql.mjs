@@ -10,6 +10,7 @@
 //   * checks that the live schema still has every snapshot column;
 //   * checks that every referenced auth user still exists;
 //   * deletes and re-inserts only the households contained in the snapshot;
+//   * pauses row-rule triggers while re-inserting;
 //   * restores identity values and resets their sequences;
 //   * verifies row counts before commit.
 //
@@ -39,6 +40,9 @@ const TABLE_SPECS = {
   recipe_suggestion_comments: { pk: ['id'], identity: true },
 }
 const INSERT_ORDER = Object.keys(TABLE_SPECS)
+// Row rules such as "Baby Meal is disabled" apply to new edits. Saved rows may
+// legitimately predate a settings change, so these triggers are paused.
+const TRIGGER_TABLES = ['household_members', 'meals', 'meal_suggestions']
 const DELETE_ORDER = [...INSERT_ORDER].reverse()
 
 function fail(message) {
@@ -428,6 +432,12 @@ function generateSql({
   const allJson = JSON.stringify(tables)
   const tag = chooseDollarTag(allJson)
 
+  push('-- Pause row-rule triggers; foreign keys and check constraints stay enforced.')
+  for (const name of TRIGGER_TABLES) {
+    push(`alter table public.${sqlIdent(name)} disable trigger user;`)
+  }
+  push('')
+
   push('-- Re-insert with the original ids, timestamps and statuses.')
   for (const name of INSERT_ORDER) {
     const rows = tables[name]
@@ -442,6 +452,11 @@ function generateSql({
       '',
     )
   }
+
+  for (const name of TRIGGER_TABLES) {
+    push(`alter table public.${sqlIdent(name)} enable trigger user;`)
+  }
+  push('')
 
   // Sequences ---------------------------------------------------------------
 

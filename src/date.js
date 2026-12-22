@@ -20,10 +20,6 @@ export function daysFrom(start, count) {
   return Array.from({ length: count }, (_, index) => addDays(start, index))
 }
 
-export function sevenDays(start) {
-  return daysFrom(start, 7)
-}
-
 export function formatDay(value) {
   return new Intl.DateTimeFormat(undefined, {
     weekday: 'long',

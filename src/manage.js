@@ -10,12 +10,15 @@ import {
   restoreViewport,
   clearPlannerCache,
 } from './state.js'
-import { suggestionNeedsAttention, updatePendingSuggestionButton } from './suggestion-core.js'
+import {
+  suggestionNeedsAttention,
+  updatePendingSuggestionButton,
+  removeLinkedSuggestions,
+} from './suggestion-core.js'
 import {
   renderCatalogDisclosure,
   renderMealCategoryResults,
   bindMealCategoryEvents,
-  toggleCatalogDisclosure,
 } from './meal-catalog.js'
 import { ensureSuggestionData, renderSuggestionsSection } from './suggestions.js'
 import {
@@ -77,7 +80,17 @@ export async function toggleManageDisclosure(e) {
   else state.manageOpenSections.delete(key)
   b.setAttribute('aria-expanded', String(opening))
   content.hidden = !opening
-  if (opening && key === 'recipes') await renderRecipesSection()
+  if (opening && key === 'recipes') {
+    try {
+      await renderRecipesSection()
+    } catch (error) {
+      state.manageOpenSections.delete(key)
+      b.setAttribute('aria-expanded', 'false')
+      content.hidden = true
+      toast(errorMessage(error), 'error')
+      return
+    }
+  }
   if (opening && (key === 'meals' || key === 'settings'))
     requestAnimationFrame(() =>
       b.closest('.catalog-section')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }),
@@ -85,16 +98,15 @@ export async function toggleManageDisclosure(e) {
 }
 
 export async function renderCatalog() {
+  const epoch = state.authEpoch
   await loadMeals()
+  if (epoch !== state.authEpoch || state.view !== 'catalog') return
   const isAdmin = state.membership.role === 'admin'
   document.querySelector('#view').innerHTML =
     `${renderManageDisclosure('recipes', 'Recipes', '<div class="empty">Loading...</div>')}${renderManageDisclosure('meals', 'Meals', renderMealsCatalog(isAdmin))}${renderManageDisclosure('settings', 'Settings', renderSettingsContent())}<button id="pending-suggestion-review" class="btn secondary pending-suggestion-review" type="button" ${state.suggestionsNeedAttention ? '' : 'hidden'}>Review Suggestions</button>`
   document
     .querySelectorAll('[data-manage-toggle]')
     .forEach((b) => b.addEventListener('click', toggleManageDisclosure))
-  document
-    .querySelectorAll('#manage-recipes [data-catalog-toggle]')
-    .forEach((b) => b.addEventListener('click', toggleCatalogDisclosure))
   document
     .querySelector('#pending-suggestion-review')
     ?.addEventListener('click', openPendingSuggestions)
@@ -107,22 +119,17 @@ export async function renderCatalog() {
   updatePendingSuggestionButton()
 }
 export async function openPendingSuggestions() {
-  await Promise.all([ensureSuggestionData(), ensureRecipeSuggestions()])
-  const mealPending = state.suggestions.some(suggestionNeedsAttention)
-  if (mealPending) {
-    state.manageOpenSections.add('meals')
-    state.catalogOpenSections.add('suggestions')
+  try {
+    await Promise.all([ensureSuggestionData(), ensureRecipeSuggestions()])
+    const mealPending = state.suggestions.some(suggestionNeedsAttention)
+    state.manageOpenSections.add(mealPending ? 'meals' : 'recipes')
+    state.catalogOpenSections.add(mealPending ? 'suggestions' : 'add-recipes')
     await renderCatalog()
     document
-      .querySelector('#suggestion-history')
+      .querySelector(mealPending ? '#suggestion-history' : '#recipe-suggestion-history')
       ?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
-  } else {
-    state.manageOpenSections.add('recipes')
-    state.catalogOpenSections.add('add-recipes')
-    await renderCatalog()
-    document
-      .querySelector('#recipe-suggestion-history')
-      ?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+  } catch (error) {
+    toast(errorMessage(error), 'error')
   }
 }
 
@@ -179,6 +186,7 @@ export async function permanentlyDeleteMeal(event) {
   const viewport = captureViewport('[data-manage-toggle="meals"]')
   try {
     unwrap(await supabase.rpc('permanently_delete_meal', { requested_meal_id: id }))
+    removeLinkedSuggestions({ mealIds: [id] })
     state.mealsLoaded = false
     clearPlannerCache()
     toast('Meal permanently deleted.')

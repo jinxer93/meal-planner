@@ -44,6 +44,12 @@
 :root[data-theme="dark"] .btn.ghost {
   color: var(--text);
 }
+:root[data-theme="dark"] .btn.danger {
+  color: #fff;
+}
+:root[data-theme="dark"] .badge.withdrawn {
+  background: #2a352e;
+}
 :root[data-theme="dark"] .btn.caution {
   background: #482626;
   color: #ffb4b4;
@@ -93,13 +99,6 @@ button:disabled {
   width: min(760px, 100%);
   margin: auto;
   padding: 16px 14px 32px;
-}
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
 }
 .brand {
   margin: 0;
@@ -231,9 +230,6 @@ textarea {
 .account-details .brand {
   overflow-wrap: anywhere;
 }
-.household-open {
-  flex: 0 0 auto;
-}
 
 .day {
   display: grid;
@@ -307,8 +303,7 @@ textarea {
   background: #e7efff;
   color: #315b9d;
 }
-.badge.withdrawn,
-.badge.draft {
+.badge.withdrawn {
   background: #ecefec;
   color: var(--muted);
 }
@@ -446,6 +441,12 @@ p {
   }
   :root:not([data-theme]) .btn.ghost {
     color: var(--text);
+  }
+  :root:not([data-theme]) .btn.danger {
+    color: #fff;
+  }
+  :root:not([data-theme]) .badge.withdrawn {
+    background: #2a352e;
   }
   :root:not([data-theme]) .btn.caution {
     background: #482626;
@@ -605,12 +606,6 @@ p {
   align-items: center;
   justify-content: flex-end;
   width: 100%;
-}
-.recipe-admin-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-left: auto;
 }
 .recipe-title-row {
   display: flex;

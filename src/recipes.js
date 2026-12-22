@@ -11,6 +11,7 @@ import {
   sortSuggestionHistory,
   groupSuggestionHistory,
   renderSuggestionComments,
+  removeLinkedSuggestions,
 } from './suggestion-core.js'
 import {
   state,
@@ -27,15 +28,16 @@ import {
   toggleCatalogDisclosure,
 } from './meal-catalog.js'
 
+const recipeColumns =
+  'id,household_id,name,ingredients,method,notes,is_active,recycled_at,created_at,updated_at'
+
 export async function ensureRecipes(force = false) {
   if (state.recipesLoaded && !force) return
   if (state.recipeLoadPromise && !force) return state.recipeLoadPromise
   const epoch = state.authEpoch
   const promise = supabase
     .from('recipes')
-    .select(
-      'id,household_id,name,ingredients,method,notes,is_active,recycled_at,created_at,updated_at',
-    )
+    .select(recipeColumns)
     .eq('household_id', state.household.id)
     .order('name')
     .then((result) => {
@@ -50,47 +52,44 @@ export async function ensureRecipes(force = false) {
   return promise
 }
 
+async function loadRecipeSuggestions() {
+  const epoch = state.authEpoch
+  const mutationSeq = suggestionMutationSeq
+  const householdId = state.household.id
+  const [suggestionsResult, commentsResult, revisionsResult] = await Promise.all([
+    supabase
+      .from('recipe_suggestions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('updated_at', { ascending: false }),
+    supabase
+      .from('recipe_suggestion_comments')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('created_at'),
+    supabase
+      .from('recipe_suggestion_revisions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('revision'),
+  ])
+  if (epoch !== state.authEpoch) return
+  const suggestions = unwrap(suggestionsResult)
+  const comments = unwrap(commentsResult)
+  const revisions = unwrap(revisionsResult)
+  // Changed locally while loading: this response may be out of date.
+  if (mutationSeq !== suggestionMutationSeq) return loadRecipeSuggestions()
+  state.recipeSuggestions = suggestions
+  state.recipeComments = comments
+  state.recipeRevisions = revisions
+  state.recipeSuggestionsLoaded = true
+  updateSuggestionAttentionFromState()
+}
+
 export async function ensureRecipeSuggestions(force = false) {
   if (state.recipeSuggestionsLoaded && !force) return
   if (state.recipeSuggestionLoadPromise && !force) return state.recipeSuggestionLoadPromise
-  const epoch = state.authEpoch
-  const mutationSeq = suggestionMutationSeq
-  const promise = (async () => {
-    const suggestions = unwrap(
-      await supabase
-        .from('recipe_suggestions')
-        .select('*')
-        .eq('household_id', state.household.id)
-        .order('updated_at', { ascending: false }),
-    )
-    const ids = suggestions.map((x) => x.id)
-    let comments = []
-    let revisions = []
-    if (ids.length) {
-      const [c, r] = await Promise.all([
-        supabase
-          .from('recipe_suggestion_comments')
-          .select('*')
-          .eq('household_id', state.household.id)
-          .in('suggestion_id', ids)
-          .order('created_at'),
-        supabase
-          .from('recipe_suggestion_revisions')
-          .select('*')
-          .eq('household_id', state.household.id)
-          .in('suggestion_id', ids)
-          .order('revision'),
-      ])
-      comments = unwrap(c)
-      revisions = unwrap(r)
-    }
-    if (epoch !== state.authEpoch || mutationSeq !== suggestionMutationSeq) return
-    state.recipeSuggestions = suggestions
-    state.recipeComments = comments
-    state.recipeRevisions = revisions
-    state.recipeSuggestionsLoaded = true
-    updateSuggestionAttentionFromState()
-  })().finally(() => {
+  const promise = loadRecipeSuggestions().finally(() => {
     if (state.recipeSuggestionLoadPromise === promise) state.recipeSuggestionLoadPromise = null
   })
   state.recipeSuggestionLoadPromise = promise
@@ -285,7 +284,7 @@ export async function saveRecipeEdit(event) {
   const viewport = captureViewport('[data-manage-toggle="recipes"]')
   setBusy(button, true, 'Saving...')
   try {
-    unwrap(
+    const updated = unwrap(
       await supabase
         .from('recipes')
         .update({
@@ -295,11 +294,13 @@ export async function saveRecipeEdit(event) {
           notes: String(data.get('notes')).trim() || null,
         })
         .eq('id', recipeId)
-        .eq('household_id', state.household.id),
+        .eq('household_id', state.household.id)
+        .select(recipeColumns)
+        .single(),
     )
-    state.recipesLoaded = false
+    state.recipes = state.recipes.map((recipe) => (recipe.id === updated.id ? updated : recipe))
     toast('Recipe updated.')
-    await renderRecipesSection(true)
+    await renderRecipesSection()
     restoreViewport(viewport, `[data-recipe-toggle="${recipeId}"]`)
   } catch (error) {
     setBusy(button, false)
@@ -307,7 +308,8 @@ export async function saveRecipeEdit(event) {
   }
 }
 export async function toggleRecipeRecycle(event) {
-  const recipe = state.recipes.find((r) => r.id === event.currentTarget.dataset.recycleRecipe)
+  const button = event.currentTarget
+  const recipe = state.recipes.find((r) => r.id === button.dataset.recycleRecipe)
   if (
     !recipe ||
     !(await showConfirmDialog({
@@ -317,7 +319,6 @@ export async function toggleRecipeRecycle(event) {
     }))
   )
     return
-  const button = event.currentTarget
   const viewport = captureViewport('[data-manage-toggle="recipes"]')
   setBusy(button, true, 'Deleting...')
   try {
@@ -723,6 +724,7 @@ export async function permanentlyDeleteRecipe(event) {
   const viewport = captureViewport('[data-manage-toggle="recipes"]')
   try {
     unwrap(await supabase.rpc('permanently_delete_recipe', { requested_recipe_id: id }))
+    removeLinkedSuggestions({ recipeIds: [id] })
     state.recipesLoaded = false
     state.expandedRecipes.delete(id)
     toast('Recipe permanently deleted.')
@@ -735,14 +737,12 @@ export async function permanentlyDeleteRecipe(event) {
 
 export async function confirmScopedRecycleClear(event) {
   const scope = event.currentTarget.dataset.clearRecycleScope
-  const count =
-    scope === 'meals'
-      ? state.meals.filter((m) => !m.is_active).length
-      : state.recipes.filter((r) => !r.is_active).length
+  const recycled = (scope === 'meals' ? state.meals : state.recipes).filter((x) => !x.is_active)
+  const recycledIds = recycled.map((x) => x.id)
   if (
     !(await showConfirmDialog({
       title: `Delete all recycled ${scope}?`,
-      message: `This permanently removes ${count} recycled ${scope} and linked records. This cannot be undone.`,
+      message: `This permanently removes ${recycled.length} recycled ${scope} and linked records. This cannot be undone.`,
       confirmLabel: 'Delete All Permanently',
     }))
   )
@@ -756,6 +756,9 @@ export async function confirmScopedRecycleClear(event) {
         requested_household_id: state.household.id,
         requested_scope: scope,
       }),
+    )
+    removeLinkedSuggestions(
+      scope === 'meals' ? { mealIds: recycledIds } : { recipeIds: recycledIds },
     )
     state.mealsLoaded = false
     state.recipesLoaded = false

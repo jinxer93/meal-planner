@@ -62,8 +62,31 @@ export function appendSuggestionComment(list, suggestion, body) {
   })
 }
 
+// The database deletes suggestions linked to a permanently deleted meal or recipe.
+export function removeLinkedSuggestions({ mealIds = [], recipeIds = [] }) {
+  const meals = new Set(mealIds)
+  const recipes = new Set(recipeIds)
+  const without = (list, removed) => list.filter((x) => !removed.has(x.suggestion_id))
+  const removedMeals = new Set(
+    state.suggestions.filter((x) => meals.has(x.approved_meal_id)).map((x) => x.id),
+  )
+  const removedRecipes = new Set(
+    state.recipeSuggestions.filter((x) => recipes.has(x.approved_recipe_id)).map((x) => x.id),
+  )
+  state.suggestions = state.suggestions.filter((x) => !removedMeals.has(x.id))
+  state.comments = without(state.comments, removedMeals)
+  state.revisions = without(state.revisions, removedMeals)
+  state.recipeSuggestions = state.recipeSuggestions.filter((x) => !removedRecipes.has(x.id))
+  state.recipeComments = without(state.recipeComments, removedRecipes)
+  state.recipeRevisions = without(state.recipeRevisions, removedRecipes)
+  noteSuggestionMutation()
+}
+
 export function updateSuggestionAttentionFromState() {
+  // Until both lists are loaded, keep a warning the server already gave us.
+  const bothLoaded = state.suggestionsSectionLoaded && state.recipeSuggestionsLoaded
   state.suggestionsNeedAttention =
+    (!bothLoaded && state.suggestionsNeedAttention) ||
     state.suggestions.some(suggestionNeedsAttention) ||
     state.recipeSuggestions.some(suggestionNeedsAttention)
   updatePendingSuggestionButton()

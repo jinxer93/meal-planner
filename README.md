@@ -19,20 +19,28 @@ A minimal web based meal planner for two household members, deployed as a static
 ## Project layout
 
 ```
-private-meal-planner/
+meal-planner/
 ├── index.html
-├── package.json
-├── vite.config.js
-├── .env.example
+├── public/_headers            # security headers (Cloudflare Pages)
 ├── src/
-│   ├── main.js
-│   ├── supabase.js
-│   ├── date.js
-│   ├── ui.js
+│   ├── main.js                # session, bootstrap, background refresh
+│   ├── shell.js               # login, tabs, footer, view loading
+│   ├── planner.js             # planner view and selection saves
+│   ├── manage.js              # Manage page
+│   ├── meal-catalog.js        # meal lists, add, rename, recycle
+│   ├── recipes.js             # recipes and recipe suggestions
+│   ├── suggestions.js         # meal suggestions
+│   ├── suggestion-core.js     # shared suggestion logic
+│   ├── settings.js            # settings and housekeeping
+│   ├── state.js, refresh.js   # shared state, cross-module refresh hooks
+│   ├── supabase.js, date.js, ui.js, dialogs.js, theme.js
 │   └── styles.css
+├── scripts/                   # snapshot export and restore
+├── test/                      # unit tests (npm test)
 └── supabase/
-    ├── migrations/20261210000000_baseline.sql
-    ├── upgrades/2026-12-10.sql
+    ├── migrations/            # baseline, then later migrations
+    ├── upgrades/              # brings pre-baseline databases up to the baseline
+    ├── ops/                   # snapshot and restore guide
     └── tests/database_tests.sql
 ```
 
@@ -44,8 +52,8 @@ See `WINDOWS_SETUP.md`. The project includes `setup-windows.ps1`, `start-windows
 
 1. Create a Supabase project.
 2. Open **SQL Editor**.
-3. Run `supabase/migrations/20261210000000_baseline.sql` as a fresh-install migration.
-   For an existing database, do not run the baseline; apply only the files under `supabase/upgrades/`.
+3. On a fresh project, run every file in `supabase/migrations/` in filename order.
+   For an existing database, do not run the baseline. Run `supabase/upgrades/2026-12-10.sql` if it has not been applied, then the migrations dated after the baseline.
 4. Under **Authentication > Providers > Email**, enable email/password.
 5. Under Auth configuration, disable public new-user sign-up after creating the two approved accounts.
 6. Never place the service-role key in this frontend.
@@ -139,6 +147,8 @@ Connect the Git repository to Cloudflare Pages and configure:
 
 Do not add a service-role key.
 
+The security headers in `public/_headers` are applied by Cloudflare Pages only. Vercel ignores that file, so configure the same headers in `vercel.json` if you deploy there.
+
 ## App behavior
 
 ### Planner
@@ -154,7 +164,7 @@ submitted -> approved
           -> returned -> submitted
           -> rejected
 
-submitted -> withdrawn
+submitted or returned -> withdrawn
 ```
 
 - Both roles can create meal and recipe suggestions.
@@ -200,5 +210,5 @@ Recipes and meals are not hard-deleted from the catalog. Admins use `recycle_mea
 - No attachments, rich text, push notifications or general chat.
 - No offline write queue.
 - No past-date browsing or planner history before today.
-- No real-time subscriptions; users see other-device changes on the next view refresh.
-- Fresh installs use the consolidated baseline; existing databases run only the upgrade scripts under `supabase/upgrades/`.
+- No real-time subscriptions. Changes from other devices load in the background when the app regains focus or Plan is opened, at most every 30 seconds. Open Manage lists redraw the next time Manage is opened.
+- Signing out affects only the current device.

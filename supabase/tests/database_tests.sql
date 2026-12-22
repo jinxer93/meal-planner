@@ -82,7 +82,27 @@ order by p.proname, args;
 --   clear_future_plans has (uuid, date) and always uses the supplied local date
 --   for the "today" boundary.
 
--- 6. Manual authenticated/JWT tests should cover:
+-- 6. Confirm anon cannot execute any app function.
+select p.oid::regprocedure as callable_by_anon
+from pg_proc p
+where p.pronamespace = 'public'::regnamespace
+  and not exists (
+    select 1 from pg_depend d
+    where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
+  )
+  and has_function_privilege('anon', p.oid, 'execute');
+
+-- Expected: no rows (requires 20261222000000_hardening.sql).
+
+-- 7. Confirm the recipe insert surface is restricted.
+select
+  has_column_privilege('authenticated','public.recipes','name','insert') as can_add_recipe,
+  has_column_privilege('authenticated','public.recipes','is_active','insert') as can_set_active,
+  has_column_privilege('authenticated','public.recipes','created_at','insert') as can_set_created_at;
+
+-- Expected: true, false, false (requires 20261222000000_hardening.sql).
+
+-- 8. Manual authenticated/JWT tests should cover:
 --    a. anon cannot SELECT any table.
 --    b. household A cannot read/write household B.
 --    c. member cannot insert/update approved meals or recipes.

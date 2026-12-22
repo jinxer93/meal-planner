@@ -8,9 +8,9 @@ restoring it after a live test. Nothing here ships in the frontend bundle.
 - **Restore** is a generated SQL file run in the Supabase SQL Editor as the
   database owner, inside one transaction.
 
-The `test` and `deepseek` branches have the same data tables and columns, so a
-snapshot from either works with the other. The upgrade only changes function
-bodies and grants; it does not migrate data.
+The files under `supabase/upgrades/` and the hardening migration change only
+functions and grants, so snapshots taken before or after them are
+interchangeable.
 
 ## What is included
 
@@ -40,15 +40,15 @@ Snapshots contain personal data. Keep them outside the repo (the default is
 ## Export
 
 ```powershell
-node scripts/db-export.mjs --label pre-deepseek --branch test --commit 224b6c2
+node scripts/db-export.mjs --label pre-deploy
 ```
 
 The script prints the project host and signs in as the admin. It pages every
 table (1000 rows per request), then writes:
 
 ```
-%USERPROFILE%\meal-planner-backups\<timestamp>-pre-deepseek.json
-%USERPROFILE%\meal-planner-backups\<timestamp>-pre-deepseek.json.sha256
+%USERPROFILE%\meal-planner-backups\<timestamp>-pre-deploy.json
+%USERPROFILE%\meal-planner-backups\<timestamp>-pre-deploy.json.sha256
 ```
 
 Use `--out <file>` to choose a location, and `--allow-empty` only for a
@@ -76,7 +76,8 @@ script:
 3. checks that every referenced `auth.users` id still exists;
 4. deletes the snapshot households' rows, children first;
 5. re-inserts parents first with the original ids (`overriding system value`
-   for the four identity tables);
+   for the four identity tables), with row-rule triggers paused so that, for
+   example, saved Baby Meals restore while Baby Meal is disabled;
 6. resets those identity sequences;
 7. verifies per-table row counts for the snapshot household;
 8. commits.
@@ -87,45 +88,29 @@ Any failure rolls the whole restore back. The **dry-run** version ends in
 Run the SQL in the **Supabase SQL Editor as the database owner**. Never as
 `anon` or `authenticated`.
 
-## Live test and revert runbook
+## Deploy and revert runbook
 
-### Before deploying
+### Before deploying a database change
 
 1. Run `supabase/ops/live_schema.sql` and check the table/column/function
    output. Confirm both auth accounts still exist.
-2. Export a snapshot:
-   ```powershell
-   node scripts/db-export.mjs --label pre-deepseek --branch test --commit 224b6c2
-   ```
+2. Export a snapshot with `--label pre-deploy`.
 3. Generate the dry-run SQL and execute it in the SQL Editor. It should reach
    the row-count verification and roll back.
-4. **Rehearse the real restore once:** rename a meal in the app, generate the
-   commit SQL, run it, reload, and confirm the rename is gone and the counts
-   match. Re-export if you want a fresh checkpoint afterwards.
 
 ### Deploy
 
-5. Run `supabase/upgrades/2026-12-10.sql`, then deploy the `deepseek`
-   frontend. Keep the quiet window short: the upgrade removes the one-argument
-   `clear_future_plans`, so that action is unavailable to the old frontend
-   until the new frontend is live.
+4. Run the new migration, then `supabase/tests/database_tests.sql`, then deploy
+   the frontend.
 
-### If you revert the code
+### Revert
 
-6. Optionally export a `post-test` snapshot if the tested state is worth
-   keeping.
-7. Restore the `pre-deepseek` snapshot with the commit SQL. The upgraded schema
-   is compatible; reload the app afterwards.
-8. Redeploy the `test` frontend.
-9. Run `supabase/ops/rollback_clear_future_plans.sql`, then verify sign-in,
-   planner, suggestions and Clear Future Plans.
-10. If you later redeploy deepseek, re-run section 3 of
-    `supabase/upgrades/2026-12-10.sql` before deploying the frontend.
-
-### If you keep the change
-
-6. Export a `post-deepseek` snapshot and keep the pre-deploy snapshot until you
-   are confident.
+5. Optionally export a `post-test` snapshot if the tested state is worth keeping.
+6. Restore the `pre-deploy` snapshot with the commit SQL if data must go back.
+7. Redeploy the previous frontend. If it predates
+   `supabase/upgrades/2026-12-10.sql`, also run
+   `supabase/ops/rollback_clear_future_plans.sql`; re-run section 3 of that
+   upgrade before deploying a current frontend again.
 
 ## Restore limitations
 
@@ -139,10 +124,3 @@ Run the SQL in the **Supabase SQL Editor as the database owner**. Never as
   after reviewing the new tables.
 - The exporter reads tables sequentially; take snapshots during a quiet moment.
   The SQL Editor fallback is a single consistent query.
-
-## Verification
-
-The tooling was exercised against PGlite builds of both the `test` schema and
-the `deepseek` baseline plus upgrade: export, mutate, generate, restore, and
-compare every table. The dry-run, schema drift, missing-user and unexpected
-table guards are covered by the same harness.

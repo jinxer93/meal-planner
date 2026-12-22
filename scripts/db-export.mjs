@@ -218,7 +218,7 @@ async function main() {
       console.log(`  ${name}: ${rows.length}`)
     }
   } finally {
-    await supabase.auth.signOut().catch(() => {})
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
   }
 
   const total = Object.values(counts).reduce((sum, value) => sum + value, 0)

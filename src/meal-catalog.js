@@ -78,7 +78,8 @@ export async function addMeal(event) {
         .select('id,household_id,category,name,is_active,recycled_at,created_at,updated_at')
         .single(),
     )
-    state.meals.push(inserted)
+    // A background refresh may already have delivered it.
+    if (!state.meals.some((meal) => meal.id === inserted.id)) state.meals.push(inserted)
     state.mealsLoaded = true
     clearPlannerCache()
     toast('Meal added.')
@@ -172,8 +173,9 @@ export async function renameMeal(event) {
         .select('id,name,updated_at')
         .single(),
     )
-    meal.name = updated.name
-    meal.updated_at = updated.updated_at
+    // Look it up again: a background refresh may have replaced the list meanwhile.
+    const current = state.meals.find((x) => x.id === meal.id)
+    if (current) Object.assign(current, updated)
     clearPlannerCache()
     toast('Meal renamed.')
     const root = document.querySelector('#manage-meals')
@@ -199,7 +201,7 @@ export async function toggleCatalogDisclosure(event) {
   const button = event.currentTarget
   const key = button.dataset.catalogToggle
   const content = button.nextElementSibling
-  const opening = !state.catalogOpenSections.has(key)
+  const opening = button.getAttribute('aria-expanded') !== 'true'
 
   if (opening) state.catalogOpenSections.add(key)
   else state.catalogOpenSections.delete(key)

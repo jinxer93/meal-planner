@@ -9,6 +9,21 @@ import {
   plannerCacheKey,
   clearPlannerCache,
 } from './state.js'
+import { refresh } from './refresh.js'
+
+let renderSeq = 0
+let pendingSaves = 0
+let currentRows = []
+// The dropdown the user may have open. Its options are left alone until it closes.
+let engagedSelect = null
+
+export function hasPendingPlannerSaves() {
+  return pendingSaves > 0
+}
+
+export function isPlannerEngaged() {
+  return Boolean(engagedSelect?.isConnected) && document.activeElement === engagedSelect
+}
 
 export function mergeSelections(currentRows, addedRows) {
   const merged = new Map()
@@ -35,28 +50,43 @@ export function mergeAvailability(currentRows, addedRows) {
   )
 }
 
+function plannerStructureMatches(days) {
+  const shown = [...document.querySelectorAll('#view > .day')].map((day) => day.dataset.day)
+  const babyShown = Boolean(document.querySelector('#view [data-category="baby_meal"]'))
+  return (
+    shown.join() === days.join() &&
+    babyShown === Boolean(state.household.baby_meal_enabled) &&
+    !document.querySelector('#view > :not(.day)')
+  )
+}
+
 export async function renderPlanner() {
+  renderSeq += 1
+  const seq = renderSeq
+  const epoch = state.authEpoch
   const days = daysFrom(state.startDate, state.plannerDayCount)
   const cacheKey = plannerCacheKey(state.startDate, state.plannerDayCount)
-  const cached = state.plannerCache.get(cacheKey)
-  if (cached) {
-    state.selections = cached.selections
-    renderPlannerStructure(days)
-    populatePlannerOptions(cached.availableRows)
-    return
+  let planner = state.plannerCache.get(cacheKey)
+  if (!planner) {
+    const version = state.plannerVersion
+    const range = unwrap(
+      await supabase.rpc('get_meal_planner_range', {
+        requested_household_id: state.household.id,
+        requested_start_date: days[0],
+        requested_days: days.length,
+      }),
+    )
+    if (seq !== renderSeq || epoch !== state.authEpoch) return
+    // Something changed locally while this was loading, so the response may be out of date.
+    if (version !== state.plannerVersion) return renderPlanner()
+    planner = { selections: range.selections || [], availableRows: range.available_meals || [] }
+    state.plannerCache.set(cacheKey, planner)
   }
-  const range = unwrap(
-    await supabase.rpc('get_meal_planner_range', {
-      requested_household_id: state.household.id,
-      requested_start_date: days[0],
-      requested_days: state.plannerDayCount,
-    }),
-  )
-  state.selections = range.selections || []
-  const availableRows = range.available_meals || []
-  state.plannerCache.set(cacheKey, { selections: state.selections, availableRows })
-  renderPlannerStructure(days)
-  populatePlannerOptions(availableRows)
+  // After a tab switch the result is only cached, so that returning to Plan is instant.
+  if (state.view !== 'planner') return
+  state.selections = planner.selections
+  if (!plannerStructureMatches(days)) renderPlannerStructure(days)
+  populatePlannerOptions(planner.availableRows)
 }
 
 export function renderPlannerStructure(days) {
@@ -75,6 +105,16 @@ ${days
 
   document.querySelectorAll('.meal-select').forEach((select) => {
     select.addEventListener('change', saveSelection)
+    select.addEventListener('pointerdown', () => {
+      engagedSelect = select
+    })
+    select.addEventListener('keydown', () => {
+      engagedSelect = select
+    })
+    select.addEventListener('blur', () => {
+      if (engagedSelect === select) engagedSelect = null
+      if (select.optionsHeld && select.isConnected) populatePlannerOptions(currentRows)
+    })
   })
 
   const view = document.querySelector('#view')
@@ -95,6 +135,7 @@ export function renderPlannerMealGroup(date, label, groupCategories, dateLabel =
 }
 
 export function populatePlannerOptions(availableRows) {
+  currentRows = availableRows
   const rowsBySlot = new Map()
 
   for (const row of availableRows) {
@@ -104,6 +145,7 @@ export function populatePlannerOptions(availableRows) {
   }
 
   document.querySelectorAll('.meal-select').forEach((select) => {
+    if (select.dataset.saving) return
     const { date, category } = select.dataset
     const current = currentSelection(date, category)
     const rows = [...(rowsBySlot.get(`${date}:${category}`) || [])]
@@ -115,7 +157,7 @@ export function populatePlannerOptions(availableRows) {
       left.meal_name.localeCompare(right.meal_name, undefined, { sensitivity: 'base' }),
     )
 
-    select.innerHTML =
+    const html =
       '<option value=""></option>' +
       rows
         .map(
@@ -123,6 +165,16 @@ export function populatePlannerOptions(availableRows) {
             `<option value="${row.meal_id}" ${row.meal_id === current?.meal_id ? 'selected' : ''}>${escapeHtml(row.meal_name)}</option>`,
         )
         .join('')
+    if (select.optionsHtml !== html) {
+      if (select === engagedSelect && isPlannerEngaged()) {
+        select.optionsHeld = true
+        return
+      }
+      select.innerHTML = html
+      select.optionsHtml = html
+    }
+    select.optionsHeld = false
+    select.value = current?.meal_id || ''
   })
 }
 
@@ -131,65 +183,87 @@ export function renderSlot(date, category) {
   const selectedName = selected ? mealName(selected.meal_id) : ''
   const label = titleCase(category)
   return `<div class="slot slot-control-only">
-    <select class="meal-select" id="slot-${date}-${category}" data-date="${date}" data-category="${category}" aria-label="${escapeHtml(label)}">
+    <select class="meal-select" id="slot-${date}-${category}" data-date="${date}" data-category="${category}" aria-label="${escapeHtml(`${label}, ${formatDay(date)}`)}">
       <option value="${selected?.meal_id || ''}">${escapeHtml(selectedName)}</option>
     </select>
   </div>`
+}
+
+function applyLocalSelection(date, category, mealId, clearedDates) {
+  const cleared = new Set([date, ...clearedDates])
+  const kept = state.selections.filter(
+    (row) =>
+      row.category !== category ||
+      !cleared.has(row.service_date) ||
+      (row.service_date !== date && row.meal_id !== mealId),
+  )
+  if (mealId) {
+    kept.push({
+      household_id: state.household.id,
+      service_date: date,
+      category,
+      meal_id: mealId,
+    })
+  }
+  state.selections = kept
 }
 
 export async function saveSelection(event) {
   const select = event.currentTarget
   const { date, category } = select.dataset
   if (!select.isConnected || document.querySelector(`#slot-${date}-${category}`) !== select) return
+  const epoch = state.authEpoch
+  const mealId = select.value
   const previous = currentSelection(date, category)?.meal_id || ''
-  let result = null
+  engagedSelect = null
+  pendingSaves += 1
   select.disabled = true
+  select.dataset.saving = '1'
 
   try {
-    if (!select.value) {
-      unwrap(
-        await supabase.rpc('clear_meal_selection', {
-          requested_household_id: state.household.id,
-          requested_service_date: date,
-          requested_category: category,
-        }),
-      )
-    } else {
-      result = unwrap(
-        await supabase.rpc('set_meal_selection', {
-          requested_household_id: state.household.id,
-          requested_service_date: date,
-          requested_category: category,
-          requested_meal_id: select.value,
-        }),
-      )
+    const target = {
+      requested_household_id: state.household.id,
+      requested_service_date: date,
+      requested_category: category,
     }
-
-    const clearedCount = result?.cleared_dates?.length || 0
-    clearPlannerCache()
-
-    if (clearedCount === 1) {
-      toast(`${titleCase(category)} saved. One conflicting future selection was cleared.`)
-    } else if (clearedCount > 1) {
-      toast(
-        `${titleCase(category)} saved. ${clearedCount} conflicting future selections were cleared.`,
-      )
-    } else {
-      toast(`${titleCase(category)} saved.`)
+    const result = unwrap(
+      mealId
+        ? await supabase.rpc('set_meal_selection', { ...target, requested_meal_id: mealId })
+        : await supabase.rpc('clear_meal_selection', target),
+    )
+    if (epoch === state.authEpoch) {
+      const clearedDates = result?.cleared_dates || []
+      applyLocalSelection(date, category, mealId, clearedDates)
+      if (clearedDates.length === 1) {
+        toast(`${titleCase(category)} saved. One conflicting future selection was cleared.`)
+      } else if (clearedDates.length > 1) {
+        toast(
+          `${titleCase(category)} saved. ${clearedDates.length} conflicting future selections were cleared.`,
+        )
+      } else {
+        toast(`${titleCase(category)} saved.`)
+      }
     }
-
-    await renderPlanner()
-    document.querySelector(`#slot-${date}-${category}`)?.focus({ preventScroll: true })
   } catch (error) {
     select.value = previous
+    if (epoch === state.authEpoch) toast(errorMessage(error), 'error')
+  } finally {
+    pendingSaves -= 1
+    delete select.dataset.saving
     select.disabled = false
-    clearPlannerCache()
-    toast(errorMessage(error), 'error')
+    // Disabling a dropdown can drop its focus; restore it unless the user moved on.
+    if (document.activeElement === document.body) select.focus({ preventScroll: true })
+  }
 
-    try {
-      await renderPlanner()
-    } catch (refreshError) {
-      toast(errorMessage(refreshError), 'error')
-    }
+  if (epoch !== state.authEpoch) return
+  clearPlannerCache()
+  // The last save to finish refreshes the planner for all of them.
+  if (pendingSaves) return
+  try {
+    await renderPlanner()
+  } catch (error) {
+    if (epoch !== state.authEpoch || state.view !== 'planner') return
+    if (document.querySelector('#view > .day')) toast(errorMessage(error), 'error')
+    else void refresh.view()
   }
 }

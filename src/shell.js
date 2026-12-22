@@ -1,15 +1,10 @@
 import { supabase, unwrap } from './supabase.js'
-import { daysFrom, addDays } from './date.js'
+import { addDays } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 import { state, scrollBehavior, plannerCacheKey } from './state.js'
-import {
-  renderPlanner,
-  renderPlannerStructure,
-  populatePlannerOptions,
-  mergeSelections,
-  mergeAvailability,
-} from './planner.js'
+import { renderPlanner, mergeSelections, mergeAvailability } from './planner.js'
 import { renderCatalog } from './manage.js'
+import { refresh } from './refresh.js'
 
 const app = document.querySelector('#app')
 
@@ -40,7 +35,7 @@ export function renderLogin() {
       password: String(form.get('password')),
     })
     setBusy(button, false)
-    if (error) document.querySelector('#login-error').textContent = error.message
+    if (error) document.querySelector('#login-error').textContent = errorMessage(error)
   })
 }
 
@@ -80,7 +75,7 @@ export function renderShell() {
   updateFooterAction()
 }
 
-function updateFooterAction() {
+export function updateFooterAction() {
   const button = document.querySelector('#footer-action')
   if (!button) return
   if (state.view === 'planner' && state.plannerDayCount < 8) {
@@ -116,41 +111,50 @@ async function openManageSettings() {
   })
 }
 async function showMorePlannerDays(event) {
-  const button = event.currentTarget
+  const epoch = state.authEpoch
+  const version = state.plannerVersion
+  const startDate = state.startDate
   const previousCount = state.plannerDayCount
-  const extensionStart = addDays(state.startDate, previousCount)
-  setBusy(button, true, 'Loading...')
+  const base = state.plannerCache.get(plannerCacheKey(startDate, previousCount))
+  setBusy(event.currentTarget, true, 'Loading...')
+  const isCurrent = () =>
+    epoch === state.authEpoch &&
+    state.view === 'planner' &&
+    startDate === state.startDate &&
+    previousCount === state.plannerDayCount
   try {
-    const extension = unwrap(
+    // Only the new days are fetched, unless a save has just emptied the cache.
+    const added = unwrap(
       await supabase.rpc('get_meal_planner_range', {
         requested_household_id: state.household.id,
-        requested_start_date: extensionStart,
-        requested_days: 4,
+        requested_start_date: base ? addDays(startDate, previousCount) : startDate,
+        requested_days: base ? 4 : previousCount + 4,
       }),
     )
-    const base = state.plannerCache.get(plannerCacheKey(state.startDate, previousCount)) || {
-      selections: state.selections,
-      availableRows: [],
-    }
-    const selections = mergeSelections(base.selections, extension.selections || [])
-    const availableRows = mergeAvailability(base.availableRows, extension.available_meals || [])
+    if (!isCurrent()) return
     state.plannerDayCount = previousCount + 4
-    state.selections = selections
-    state.plannerCache.set(plannerCacheKey(state.startDate, state.plannerDayCount), {
-      selections,
-      availableRows,
-    })
-    renderPlannerStructure(daysFrom(state.startDate, state.plannerDayCount))
-    populatePlannerOptions(availableRows)
-    updateFooterAction()
+    if (version === state.plannerVersion) {
+      state.plannerCache.set(plannerCacheKey(startDate, state.plannerDayCount), {
+        selections: mergeSelections(base?.selections || [], added.selections || []),
+        availableRows: mergeAvailability(base?.availableRows || [], added.available_meals || []),
+      })
+    }
+    await renderPlanner()
   } catch (error) {
+    if (epoch !== state.authEpoch || state.view !== 'planner') return
     state.plannerDayCount = previousCount
-    setBusy(button, false)
     toast(errorMessage(error), 'error')
+  } finally {
+    updateFooterAction()
   }
 }
 
+let loadSeq = 0
+
 export async function loadView() {
+  loadSeq += 1
+  const seq = loadSeq
+  const isPlanner = state.view === 'planner'
   document.querySelectorAll('.tab').forEach((button) => {
     const active = button.dataset.view === state.view
     button.classList.toggle('active', active)
@@ -163,14 +167,19 @@ export async function loadView() {
   view.setAttribute('aria-busy', 'true')
 
   try {
-    if (state.view === 'planner') await renderPlanner()
+    if (isPlanner) await renderPlanner()
     else await renderCatalog()
   } catch (error) {
+    if (seq !== loadSeq) return
     view.innerHTML = `<section class="card"><h2>Could not load</h2><p>${escapeHtml(errorMessage(error))}</p><button id="retry" class="btn">Retry</button></section>`
     document.querySelector('#retry')?.addEventListener('click', loadView)
   } finally {
-    view.classList.remove('view-loading')
-    view.removeAttribute('aria-busy')
-    updateFooterAction()
+    if (seq === loadSeq) {
+      view.classList.remove('view-loading')
+      view.removeAttribute('aria-busy')
+      updateFooterAction()
+    }
   }
+  // Runs in the background; the cached planner is already on screen.
+  if (isPlanner && seq === loadSeq) void refresh.planner()
 }
