@@ -43,6 +43,7 @@ meal-planner/
 │   └── styles.css
 ├── scripts/                   # snapshot export and restore
 ├── test/                      # unit tests (npm test)
+├── .github/workflows/ci.yml  # automatic checks on GitHub
 └── supabase/
     ├── migrations/            # baseline, then later migrations
     ├── ops/                   # snapshot and restore guide
@@ -138,6 +139,17 @@ npm run build
 ```
 
 The static output is written to `dist/`.
+
+### Checks
+
+```bash
+npm run format:check
+npm run lint
+npm test
+npm run build
+```
+
+GitHub Actions runs the same four on every push to `test` or `main` (`.github/workflows/ci.yml`). It reports problems but does not stop a Cloudflare deployment.
 
 ## 6. Deploy to Cloudflare Pages
 

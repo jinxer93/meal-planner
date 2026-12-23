@@ -135,7 +135,7 @@ function validateSnapshot(snapshot, allowEmpty) {
       for (const row of rows) {
         if (
           Object.keys(row).length !== columns.length ||
-          !columns.every((column) => Object.prototype.hasOwnProperty.call(row, column))
+          !columns.every((column) => Object.hasOwn(row, column))
         ) {
           fail(`Rows in ${name} do not share the same columns. Re-export the snapshot.`)
         }
@@ -314,7 +314,6 @@ function generateSql({
   householdIds,
   userIds,
   dryRun,
-  allowEmpty,
   allowExtraTables,
 }) {
   const lines = []
@@ -525,7 +524,6 @@ function main() {
     householdIds,
     userIds,
     dryRun,
-    allowEmpty,
     allowExtraTables,
   })
 

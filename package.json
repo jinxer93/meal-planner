@@ -10,6 +10,7 @@
     "test": "node --test",
     "format": "biome format --write .",
     "format:check": "biome format .",
+    "lint": "biome lint --error-on-warnings .",
     "db:export": "node scripts/db-export.mjs",
     "db:restore:sql": "node scripts/db-restore-sql.mjs"
   },
