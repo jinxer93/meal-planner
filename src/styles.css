@@ -10,6 +10,7 @@
   --danger: #a62f2f;
   --warn: #93610a;
   --shadow: 0 6px 24px rgba(25, 55, 38, 0.08);
+  --toast: #17231c;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -23,6 +24,7 @@
   --danger: #a62f2f;
   --warn: #93610a;
   --shadow: 0 6px 24px rgba(25, 55, 38, 0.08);
+  --toast: #17231c;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -34,6 +36,7 @@
   --brand: #77c493;
   --brand2: #203e2b;
   --shadow: none;
+  --toast: #3d5446;
 }
 :root[data-theme="dark"] .btn {
   color: #102017;
@@ -359,8 +362,9 @@ textarea {
   transform: translate(-50%, 20px);
   opacity: 0;
   pointer-events: none;
+  width: max-content;
   max-width: calc(100% - 28px);
-  background: #17231c;
+  background: var(--toast);
   color: #fff;
   padding: 11px 14px;
   border-radius: 10px;
@@ -440,6 +444,7 @@ p {
     --brand: #77c493;
     --brand2: #203e2b;
     --shadow: none;
+    --toast: #3d5446;
   }
   :root:not([data-theme]) .btn {
     color: #102017;
