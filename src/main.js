@@ -21,9 +21,8 @@ import {
   renderRecipeAddSection,
   renderRecipeSuggestionHistoryList,
 } from './recipes.js'
-import { redrawMealList } from './meal-catalog.js'
 import { syncChangedLists } from './list-sync.js'
-import { renderCatalog } from './manage.js'
+import { renderCatalog, redrawMealList } from './manage.js'
 import { renderLogin, renderShell, loadView, updateFooterAction } from './shell.js'
 
 const app = document.querySelector('#app')
@@ -70,14 +69,19 @@ function resetAppData() {
   state.view = 'planner'
 }
 
+// Set while the first load for a user is running.
+let loadingUserId = null
+
 async function acceptSession(session) {
   const nextUserId = session?.user?.id || null
   const sameUser = Boolean(nextUserId) && nextUserId === state.loadedUserId
-  if (sameUser && state.household) return
+  // A saved session is announced twice at startup; the second must not restart the load.
+  if (sameUser && (state.household || loadingUserId === nextUserId)) return
   if (!sameUser || !state.household) resetAppData()
   state.loadedUserId = nextUserId
   state.session = session
   state.user = session?.user || null
+  loadingUserId = nextUserId
   if (!session) {
     applyTheme('system')
     renderLogin()
@@ -96,6 +100,8 @@ async function acceptSession(session) {
     updatePendingSuggestionButton()
   } catch (error) {
     if (epoch === state.authEpoch) renderFatal(error)
+  } finally {
+    if (epoch === state.authEpoch) loadingUserId = null
   }
 }
 

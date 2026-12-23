@@ -19,6 +19,7 @@ import {
   renderCatalogDisclosure,
   renderMealCategoryResults,
   bindMealCategoryEvents,
+  replaceDeletedSection,
 } from './meal-catalog.js'
 import { ensureSuggestionData, renderSuggestionsSection } from './suggestions.js'
 import {
@@ -55,8 +56,16 @@ export function renderManageDisclosure(key, label, content) {
   return `<section class="card catalog-section"><button class="catalog-section-heading" type="button" data-manage-toggle="${key}" aria-expanded="${open}"><h2>${escapeHtml(label)}</h2></button><div id="manage-${key}" class="catalog-section-content" ${open ? '' : 'hidden'}>${content}</div></section>`
 }
 export function renderMealsCatalog(isAdmin) {
+  return `<input id="meal-search" class="catalog-search" type="search" value="${escapeHtml(state.mealSearch)}" placeholder="Search meals" aria-label="Search meals" autocomplete="off"><div id="meal-category-results" class="stack">${renderMealCategoryResults(isAdmin)}</div>${renderDeletedMealsSection(isAdmin)}${renderCatalogDisclosure('suggestions', 'Add Meal', '')}`
+}
+function renderDeletedMealsSection(isAdmin) {
   const deleted = state.meals.filter((m) => !m.is_active)
-  return `<input id="meal-search" class="catalog-search" type="search" value="${escapeHtml(state.mealSearch)}" placeholder="Search meals" aria-label="Search meals" autocomplete="off"><div id="meal-category-results" class="stack">${renderMealCategoryResults(isAdmin)}</div>${deleted.length ? renderCatalogDisclosure('deleted-meals', 'Recently Deleted', renderDeletedMeals(deleted, isAdmin)) : ''}${renderCatalogDisclosure('suggestions', 'Add Meal', '')}`
+  if (!deleted.length) return ''
+  return renderCatalogDisclosure(
+    'deleted-meals',
+    'Recently Deleted',
+    renderDeletedMeals(deleted, isAdmin),
+  )
 }
 export function renderDeletedMeals(meals, isAdmin) {
   const groups = allMealCategories
@@ -148,6 +157,24 @@ export function bindMealsCatalogEvents() {
     bindMealCategoryEvents(root)
   })
   bindMealCategoryEvents(root)
+  bindDeletedMealEvents(root)
+}
+export function redrawMealList() {
+  const root = document.querySelector('#manage-meals')
+  const results = root?.querySelector('#meal-category-results')
+  if (!results) return
+  const isAdmin = state.membership.role === 'admin'
+  results.innerHTML = renderMealCategoryResults(isAdmin)
+  const deleted = replaceDeletedSection(
+    root,
+    'deleted-meals',
+    'suggestions',
+    renderDeletedMealsSection(isAdmin),
+  )
+  bindMealCategoryEvents(root)
+  if (deleted) bindDeletedMealEvents(deleted)
+}
+function bindDeletedMealEvents(root) {
   root
     .querySelectorAll('[data-restore-meal]')
     .forEach((b) => b.addEventListener('click', restoreDeletedMeal))

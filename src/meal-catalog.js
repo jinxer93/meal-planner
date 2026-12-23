@@ -56,12 +56,14 @@ export function renderMealCategoryResults(isAdmin) {
   )
 }
 
-export function redrawMealList() {
-  const root = document.querySelector('#manage-meals')
-  const results = root?.querySelector('#meal-category-results')
-  if (!results) return
-  results.innerHTML = renderMealCategoryResults(state.membership.role === 'admin')
-  bindMealCategoryEvents(root)
+// Updates Recently Deleted in place, so that forms around it are not rebuilt.
+export function replaceDeletedSection(root, key, nextKey, html) {
+  const find = (name) =>
+    root.querySelector(`[data-catalog-toggle="${name}"]`)?.closest('.catalog-section')
+  find(key)?.remove()
+  if (!html) return null
+  find(nextKey)?.insertAdjacentHTML('beforebegin', html)
+  return find(key)
 }
 
 export async function addMeal(event) {

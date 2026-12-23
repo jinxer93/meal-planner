@@ -26,6 +26,7 @@ import {
   normaliseSearch,
   renderCatalogDisclosure,
   toggleCatalogDisclosure,
+  replaceDeletedSection,
 } from './meal-catalog.js'
 
 const recipeColumns =
@@ -134,6 +135,15 @@ export function applyRecipeSearch(results) {
   const empty = results.querySelector('[data-recipe-empty]')
   empty.textContent = query ? `No recipes match “${query}”.` : 'No recipes saved.'
   empty.hidden = shown > 0
+}
+function renderDeletedRecipesSection() {
+  const deleted = state.recipes.filter((r) => !r.is_active)
+  if (!deleted.length) return ''
+  return renderCatalogDisclosure(
+    'deleted-recipes',
+    'Recently Deleted',
+    renderDeletedRecipes(deleted, state.membership.role === 'admin'),
+  )
 }
 export function renderDeletedRecipes(recipes, isAdmin) {
   return `<div class="list">${recipes
@@ -375,17 +385,24 @@ export async function renderRecipesSection(force = false) {
   const c = document.querySelector('#manage-recipes')
   if (!c) return
   await ensureRecipes(force)
-  const deleted = state.recipes.filter((r) => !r.is_active)
-  c.innerHTML = `<input id="recipe-search" class="catalog-search" type="search" value="${escapeHtml(state.recipeSearch)}" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off"><div id="recipe-search-results">${renderRecipeList()}</div>${deleted.length ? renderCatalogDisclosure('deleted-recipes', 'Recently Deleted', renderDeletedRecipes(deleted, state.membership.role === 'admin')) : ''}${renderCatalogDisclosure('add-recipes', 'Add Recipe', '')}`
+  c.innerHTML = `<input id="recipe-search" class="catalog-search" type="search" value="${escapeHtml(state.recipeSearch)}" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off"><div id="recipe-search-results">${renderRecipeList()}</div>${renderDeletedRecipesSection()}${renderCatalogDisclosure('add-recipes', 'Add Recipe', '')}`
   applyRecipeSearch(c.querySelector('#recipe-search-results'))
   bindRecipeCatalogEvents(c)
   if (state.catalogOpenSections.has('add-recipes')) await renderRecipeAddSection(force)
 }
-// Redraws only the list. An open edit form is left alone; closing it redraws the list.
+// Redraws only the list and Recently Deleted. An open edit form is left alone; closing it redraws the list.
 export function redrawRecipeList() {
   const c = document.querySelector('#manage-recipes')
   const results = c?.querySelector('#recipe-search-results')
-  if (!results || c.querySelector('[data-edit-recipe-form]')) return
+  if (!results) return
+  const deleted = replaceDeletedSection(
+    c,
+    'deleted-recipes',
+    'add-recipes',
+    renderDeletedRecipesSection(),
+  )
+  if (deleted) bindDeletedRecipeEvents(deleted)
+  if (c.querySelector('[data-edit-recipe-form]')) return
   const focusedId = results.contains(document.activeElement)
     ? document.activeElement.closest('[data-recipe]')?.dataset.recipe
     : null
@@ -401,8 +418,17 @@ export function bindRecipeCatalogEvents(c) {
     state.recipeSearch = event.currentTarget.value
     applyRecipeSearch(c.querySelector('#recipe-search-results'))
   })
-  c.querySelectorAll('[data-catalog-toggle]').forEach((b) =>
-    b.addEventListener('click', toggleCatalogDisclosure),
+  c.querySelector('[data-catalog-toggle="add-recipes"]').addEventListener(
+    'click',
+    toggleCatalogDisclosure,
+  )
+  bindDeletedRecipeEvents(c)
+  bindRecipeItemEvents(c)
+}
+function bindDeletedRecipeEvents(c) {
+  c.querySelector('[data-catalog-toggle="deleted-recipes"]')?.addEventListener(
+    'click',
+    toggleCatalogDisclosure,
   )
   c.querySelectorAll('[data-restore-recipe]').forEach((b) =>
     b.addEventListener('click', restoreDeletedRecipe),
@@ -413,7 +439,6 @@ export function bindRecipeCatalogEvents(c) {
   c.querySelectorAll('[data-clear-recycle-scope]').forEach((b) =>
     b.addEventListener('click', confirmScopedRecycleClear),
   )
-  bindRecipeItemEvents(c)
 }
 export function bindRecipeItemEvents(c) {
   c.querySelectorAll('[data-recipe-toggle]').forEach((b) =>
