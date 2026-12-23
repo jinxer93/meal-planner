@@ -10,6 +10,7 @@ import {
   captureViewport,
   restoreViewport,
   clearPlannerCache,
+  isUserInField,
 } from './state.js'
 
 export function normaliseSearch(value) {
@@ -95,7 +96,7 @@ export async function addMeal(event) {
     toast('Meal added.')
     if (nameInput) {
       nameInput.value = ''
-      nameInput.focus()
+      if (!isUserInField()) nameInput.focus()
     }
     const root = document.querySelector('#manage-meals')
     const results = root?.querySelector('#meal-category-results')
@@ -193,6 +194,7 @@ export async function renameMeal(event) {
       bindMealCategoryEvents(root)
     }
     requestAnimationFrame(() => {
+      if (isUserInField()) return
       const button = document.querySelector(`[data-rename="${meal.id}"]`)
       if (button && previousTop != null) {
         const delta = button.getBoundingClientRect().top - previousTop

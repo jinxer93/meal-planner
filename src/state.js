@@ -88,6 +88,18 @@ export function scrollElementToTop(element, behavior = scrollBehavior()) {
   })
 }
 
+// True while the user is in a field, so that a finishing action must not take the cursor.
+export function isUserInField() {
+  return Boolean(document.activeElement?.matches('input, select, textarea'))
+}
+
+// After an action: show its result, unless the user has moved on to a field.
+export function showResult(section, focusSelector) {
+  if (isUserInField()) return
+  scrollElementToTop(section, 'auto')
+  document.querySelector(focusSelector)?.focus({ preventScroll: true })
+}
+
 export function mealName(id) {
   return state.meals.find((x) => x.id === id)?.name || 'Unknown meal'
 }
@@ -127,12 +139,14 @@ export function captureViewport(anchorSelector) {
     anchorSelector,
     anchorTop: anchor?.getBoundingClientRect().top ?? null,
     scrollY: window.scrollY,
+    focused: document.activeElement,
   }
 }
 
 export function restoreViewport(ctx, focusSelector) {
   if (ctx.view !== state.view) return
   requestAnimationFrame(() => {
+    if (isUserInField() && document.activeElement !== ctx.focused) return
     const anchor = ctx.anchorSelector ? document.querySelector(ctx.anchorSelector) : null
     if (anchor && ctx.anchorTop != null) {
       const delta = anchor.getBoundingClientRect().top - ctx.anchorTop

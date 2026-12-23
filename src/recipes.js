@@ -17,6 +17,8 @@ import {
   state,
   currentTimestamp,
   scrollElementToTop,
+  showResult,
+  isUserInField,
   captureViewport,
   restoreViewport,
 } from './state.js'
@@ -308,6 +310,7 @@ function closeRecipeEdit(form) {
   const id = form.dataset.editRecipeForm
   form.remove()
   redrawRecipeList({ aroundEdits: true })
+  if (isUserInField()) return
   document.querySelector(`[data-recipe-toggle="${id}"]`)?.focus({ preventScroll: true })
 }
 export async function saveRecipeEdit(event) {
@@ -614,8 +617,10 @@ export async function recipeSuggestionAction(event) {
       toast('Suggestion withdrawn.')
       updateSuggestionAttentionFromState()
       renderRecipeSuggestionHistoryList()
-      scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
-      document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
+      showResult(
+        document.querySelector('#recipe-suggestion-history'),
+        '[data-catalog-toggle="add-recipes"]',
+      )
     } catch (error) {
       setBusy(button, false)
       toast(errorMessage(error), 'error')
@@ -736,8 +741,10 @@ export function showRecipeReview(suggestion, admin) {
       }
       updateSuggestionAttentionFromState()
       await renderRecipeAddSection()
-      scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
-      document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
+      showResult(
+        document.querySelector('#recipe-suggestion-history'),
+        '[data-catalog-toggle="add-recipes"]',
+      )
     } catch (error) {
       setBusy(button, false)
       toast(errorMessage(error), 'error')
@@ -770,10 +777,10 @@ export function showRecipeReview(suggestion, admin) {
         toast(rejecting ? 'Suggestion rejected.' : 'Suggestion returned.')
         updateSuggestionAttentionFromState()
         await renderRecipeAddSection()
-        scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
-        document
-          .querySelector('[data-catalog-toggle="add-recipes"]')
-          ?.focus({ preventScroll: true })
+        showResult(
+          document.querySelector('#recipe-suggestion-history'),
+          '[data-catalog-toggle="add-recipes"]',
+        )
       } catch (error) {
         setBusy(button, false)
         toast(errorMessage(error), 'error')

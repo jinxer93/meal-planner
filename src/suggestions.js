@@ -6,6 +6,8 @@ import {
   enabledMealCategories,
   titleCase,
   scrollElementToTop,
+  showResult,
+  isUserInField,
   currentTimestamp,
   clearPlannerCache,
 } from './state.js'
@@ -191,7 +193,7 @@ export async function submitInlineSuggestion(event) {
     const input = document.querySelector('#inline-suggestion-form input[name="name"]')
     if (input) {
       input.value = ''
-      input.focus()
+      if (!isUserInField()) input.focus()
     }
     confirmSuggestionRow(suggestionId)
   } catch (error) {
@@ -267,7 +269,8 @@ export async function suggestionAction(event) {
     }
     toast('Suggestion updated.')
     updateSuggestionAttentionFromState()
-    await renderSuggestionsSection()
+    renderSuggestionHistory()
+    if (isUserInField()) return
     document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({ preventScroll: true })
   } catch (error) {
     setBusy(button, false)
@@ -341,8 +344,10 @@ export function showSuggestionEdit(s) {
       toast('Resubmitted.')
       updateSuggestionAttentionFromState()
       await renderSuggestionsSection()
-      scrollElementToTop(document.querySelector('#suggestion-history'), 'auto')
-      document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({ preventScroll: true })
+      showResult(
+        document.querySelector('#suggestion-history'),
+        '[data-catalog-toggle="suggestions"]',
+      )
     } catch (error) {
       setBusy(button, false)
       toast(errorMessage(error), 'error')
@@ -457,8 +462,10 @@ export function showAdminReview(s) {
         results.innerHTML = renderMealCategoryResults(state.membership.role === 'admin')
         bindMealCategoryEvents(root)
       }
-      scrollElementToTop(document.querySelector('#suggestion-history'), 'auto')
-      document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({ preventScroll: true })
+      showResult(
+        document.querySelector('#suggestion-history'),
+        '[data-catalog-toggle="suggestions"]',
+      )
     } catch (error) {
       setBusy(button, false)
       toast(errorMessage(error), 'error')
@@ -499,8 +506,10 @@ export function showAdminReview(s) {
       })
       updateSuggestionAttentionFromState()
       await renderSuggestionsSection()
-      scrollElementToTop(document.querySelector('#suggestion-history'), 'auto')
-      document.querySelector('[data-catalog-toggle="suggestions"]')?.focus({ preventScroll: true })
+      showResult(
+        document.querySelector('#suggestion-history'),
+        '[data-catalog-toggle="suggestions"]',
+      )
     } catch (error) {
       setBusy(confirmButton, false)
       toast(errorMessage(error), 'error')
