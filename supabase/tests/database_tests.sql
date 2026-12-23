@@ -63,7 +63,7 @@ where p.pronamespace = 'public'::regnamespace
   and p.proname in (
     'available_meals','available_meals_for_range',
     'get_meal_planner_range','get_meal_planner_bootstrap',
-    'set_meal_selection','clear_meal_selection',
+    'set_meal_selection','clear_meal_selection','save_meal_selection',
     'create_meal_suggestion','return_meal_suggestion','resubmit_meal_suggestion',
     'approve_meal_suggestion','reject_meal_suggestion','withdraw_meal_suggestion',
     'create_recipe_suggestion','return_recipe_suggestion','resubmit_recipe_suggestion',

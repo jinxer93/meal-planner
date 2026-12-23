@@ -14,6 +14,13 @@ import { refresh } from './refresh.js'
 let renderSeq = 0
 let pendingSaves = 0
 let currentRows = []
+// False once the database turns out not to have save_meal_selection yet
+// (20261223010000_save_meal_selection.sql). Saving then takes two requests.
+let combinedSave = true
+// Set when a save needs the whole plan loaded again. Done once no save is running.
+let reloadNeeded = false
+// Server time of the newest reply shown per category, as replies can arrive out of order.
+const lastSavedAt = new Map()
 // The dropdown the user may have open. Its options are left alone until it closes.
 let engagedSelect = null
 
@@ -221,6 +228,48 @@ function applyLocalSelection(date, category, mealId, clearedDates) {
   state.selections = kept
 }
 
+async function requestSave(date, category, mealId) {
+  const target = {
+    requested_household_id: state.household.id,
+    requested_service_date: date,
+    requested_category: category,
+  }
+  if (combinedSave) {
+    const response = await supabase.rpc('save_meal_selection', {
+      ...target,
+      requested_meal_id: mealId || null,
+      requested_start_date: state.startDate,
+      requested_days: state.plannerDayCount,
+    })
+    if (response.error?.code !== 'PGRST202') return unwrap(response)
+    combinedSave = false
+  }
+  return unwrap(
+    mealId
+      ? await supabase.rpc('set_meal_selection', { ...target, requested_meal_id: mealId })
+      : await supabase.rpc('clear_meal_selection', target),
+  )
+}
+
+// Puts the returned category into the plan already on screen. Returns false if the
+// reply does not fit it, for example because Plan Ahead was used meanwhile.
+function applySavedCategory(result, category, savedKey) {
+  if (!result?.available_meals) return false
+  if ((lastSavedAt.get(category) || 0) > result.saved_at) return true
+  const key = plannerCacheKey(state.startDate, state.plannerDayCount)
+  const planner = state.plannerCache.get(key)
+  if (!planner || key !== savedKey) return false
+  const replace = (rows, added) => [...rows.filter((row) => row.category !== category), ...added]
+  lastSavedAt.set(category, result.saved_at)
+  // Also makes any slower read already in progress count as out of date.
+  clearPlannerCache()
+  state.plannerCache.set(key, {
+    selections: replace(planner.selections, result.selections),
+    availableRows: replace(planner.availableRows, result.available_meals),
+  })
+  return true
+}
+
 export async function saveSelection(event) {
   const select = event.currentTarget
   const { date, category } = select.dataset
@@ -228,25 +277,20 @@ export async function saveSelection(event) {
   const epoch = state.authEpoch
   const mealId = select.value
   const previous = currentSelection(date, category)?.meal_id || ''
+  const savedKey = plannerCacheKey(state.startDate, state.plannerDayCount)
   engagedSelect = null
   pendingSaves += 1
   select.disabled = true
   select.dataset.saving = '1'
 
   try {
-    const target = {
-      requested_household_id: state.household.id,
-      requested_service_date: date,
-      requested_category: category,
-    }
-    const result = unwrap(
-      mealId
-        ? await supabase.rpc('set_meal_selection', { ...target, requested_meal_id: mealId })
-        : await supabase.rpc('clear_meal_selection', target),
-    )
+    const result = await requestSave(date, category, mealId)
     if (epoch === state.authEpoch) {
       const clearedDates = result?.cleared_dates || []
-      applyLocalSelection(date, category, mealId, clearedDates)
+      if (!applySavedCategory(result, category, savedKey)) {
+        applyLocalSelection(date, category, mealId, clearedDates)
+        reloadNeeded = true
+      }
       state.clearedSlots.delete(`${date}:${category}`)
       for (const cleared of clearedDates) state.clearedSlots.add(`${cleared}:${category}`)
       if (clearedDates.length) {
@@ -257,7 +301,10 @@ export async function saveSelection(event) {
     }
   } catch (error) {
     select.value = previous
-    if (epoch === state.authEpoch) toast(errorMessage(error), 'error')
+    if (epoch === state.authEpoch) {
+      reloadNeeded = true
+      toast(errorMessage(error), 'error')
+    }
   } finally {
     pendingSaves -= 1
     delete select.dataset.saving
@@ -267,9 +314,12 @@ export async function saveSelection(event) {
   }
 
   if (epoch !== state.authEpoch) return
-  clearPlannerCache()
-  // The last save to finish refreshes the planner for all of them.
-  if (pendingSaves) return
+  if (reloadNeeded) {
+    clearPlannerCache()
+    // The last save to finish reloads the plan for all of them.
+    if (pendingSaves) return
+    reloadNeeded = false
+  }
   try {
     await renderPlanner()
   } catch (error) {
