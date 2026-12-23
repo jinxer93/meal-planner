@@ -5,6 +5,7 @@ import { state, scrollBehavior, plannerCacheKey } from './state.js'
 import { renderPlanner, mergeSelections, mergeAvailability } from './planner.js'
 import { renderCatalog } from './manage.js'
 import { refresh } from './refresh.js'
+import { confirmDiscardChanges } from './dialogs.js'
 import { syncChangedLists } from './list-sync.js'
 
 const app = document.querySelector('#app')
@@ -63,6 +64,7 @@ export function renderShell() {
   document.querySelectorAll('[data-view]').forEach((button) =>
     button.addEventListener('click', async () => {
       const nextView = button.dataset.view
+      if (state.view === 'catalog' && !(await confirmDiscardChanges())) return
       if (nextView === 'catalog' && state.view !== 'catalog') resetManage()
       state.view = nextView
       await loadView()

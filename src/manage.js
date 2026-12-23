@@ -1,6 +1,6 @@
 import { supabase, unwrap } from './supabase.js'
 import { escapeHtml, toast, errorMessage } from './ui.js'
-import { showConfirmDialog } from './dialogs.js'
+import { showConfirmDialog, confirmDiscardChanges } from './dialogs.js'
 import {
   state,
   allMealCategories,
@@ -119,6 +119,7 @@ export async function renderCatalog() {
   updatePendingSuggestionButton()
 }
 export async function openPendingSuggestions() {
+  if (!(await confirmDiscardChanges())) return
   try {
     // Wait for a background reload in progress, so that a new suggestion is included.
     await Promise.all([

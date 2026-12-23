@@ -50,6 +50,18 @@ export function showConfirmDialog({
   })
 }
 
+// Asks only when a form on the page holds typed text that would be lost.
+export async function confirmDiscardChanges() {
+  const fields = document.querySelectorAll('#view form input, #view form textarea')
+  if (![...fields].some((field) => field.value !== field.defaultValue)) return true
+  return showConfirmDialog({
+    title: 'Discard changes?',
+    message: 'Your unsaved changes will be lost.',
+    confirmLabel: 'Discard',
+    confirmClass: 'btn caution',
+  })
+}
+
 export function showPromptDialog({
   title,
   label,

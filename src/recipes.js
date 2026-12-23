@@ -114,9 +114,26 @@ export function renderRecipeCard(r) {
 }
 export function renderRecipeList() {
   const active = state.recipes
-    .filter((r) => r.is_active && recipeMatchesSearch(r, state.recipeSearch))
+    .filter((r) => r.is_active)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-  return `<div class="stack">${active.map(renderRecipeCard).join('') || (state.recipeSearch ? `<div class="empty">No recipes match “${escapeHtml(state.recipeSearch.trim())}”.</div>` : '<div class="empty">No recipes saved.</div>')}</div>`
+  return `<div class="stack">${active.map(renderRecipeCard).join('')}<div class="empty" data-recipe-empty hidden></div></div>`
+}
+// Shows or hides the existing cards, so that an open edit form is never rebuilt.
+export function applyRecipeSearch(results) {
+  const recipes = new Map(state.recipes.map((r) => [r.id, r]))
+  let shown = 0
+  for (const card of results.querySelectorAll('[data-recipe]')) {
+    const recipe = recipes.get(card.dataset.recipe)
+    const visible =
+      Boolean(card.querySelector('[data-edit-recipe-form]')) ||
+      Boolean(recipe && recipeMatchesSearch(recipe, state.recipeSearch))
+    card.hidden = !visible
+    if (visible) shown += 1
+  }
+  const query = state.recipeSearch.trim()
+  const empty = results.querySelector('[data-recipe-empty]')
+  empty.textContent = query ? `No recipes match “${query}”.` : 'No recipes saved.'
+  empty.hidden = shown > 0
 }
 export function renderDeletedRecipes(recipes, isAdmin) {
   return `<div class="list">${recipes
@@ -274,8 +291,25 @@ export function editRecipe(event) {
   form.addEventListener('submit', saveRecipeEdit)
   form
     .querySelector('[data-cancel-recipe-edit]')
-    .addEventListener('click', () => renderRecipesSection())
+    .addEventListener('click', () => closeRecipeEdit(form))
   form.querySelector('input[name="name"]').focus()
+}
+// Leaves other open edits and the Add Recipe form untouched.
+function closeRecipeEdit(form) {
+  const id = form.dataset.editRecipeForm
+  form.remove()
+  const results = document.querySelector('#recipe-search-results')
+  if (!results) return
+  if (results.querySelector('[data-edit-recipe-form]')) {
+    const card = results.querySelector(`[data-recipe="${id}"]`)
+    const recipe = state.recipes.find((r) => r.id === id && r.is_active)
+    if (card && recipe) {
+      card.outerHTML = renderRecipeCard(recipe)
+      bindRecipeItemEvents(results.querySelector(`[data-recipe="${id}"]`))
+    } else card?.remove()
+    applyRecipeSearch(results)
+  } else redrawRecipeList()
+  results.querySelector(`[data-recipe-toggle="${id}"]`)?.focus({ preventScroll: true })
 }
 export async function saveRecipeEdit(event) {
   event.preventDefault()
@@ -303,7 +337,7 @@ export async function saveRecipeEdit(event) {
     state.recipeLoadPromise = null
     state.recipes = state.recipes.map((recipe) => (recipe.id === updated.id ? updated : recipe))
     toast('Recipe updated.')
-    await renderRecipesSection()
+    closeRecipeEdit(form)
     restoreViewport(viewport, `[data-recipe-toggle="${recipeId}"]`)
   } catch (error) {
     setBusy(button, false)
@@ -343,10 +377,11 @@ export async function renderRecipesSection(force = false) {
   await ensureRecipes(force)
   const deleted = state.recipes.filter((r) => !r.is_active)
   c.innerHTML = `<input id="recipe-search" class="catalog-search" type="search" value="${escapeHtml(state.recipeSearch)}" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off"><div id="recipe-search-results">${renderRecipeList()}</div>${deleted.length ? renderCatalogDisclosure('deleted-recipes', 'Recently Deleted', renderDeletedRecipes(deleted, state.membership.role === 'admin')) : ''}${renderCatalogDisclosure('add-recipes', 'Add Recipe', '')}`
+  applyRecipeSearch(c.querySelector('#recipe-search-results'))
   bindRecipeCatalogEvents(c)
   if (state.catalogOpenSections.has('add-recipes')) await renderRecipeAddSection(force)
 }
-// Redraws only the list. An open edit form is left alone; closing it redraws the section.
+// Redraws only the list. An open edit form is left alone; closing it redraws the list.
 export function redrawRecipeList() {
   const c = document.querySelector('#manage-recipes')
   const results = c?.querySelector('#recipe-search-results')
@@ -355,6 +390,7 @@ export function redrawRecipeList() {
     ? document.activeElement.closest('[data-recipe]')?.dataset.recipe
     : null
   results.innerHTML = renderRecipeList()
+  applyRecipeSearch(results)
   bindRecipeItemEvents(results)
   if (focusedId) {
     results.querySelector(`[data-recipe-toggle="${focusedId}"]`)?.focus({ preventScroll: true })
@@ -363,9 +399,7 @@ export function redrawRecipeList() {
 export function bindRecipeCatalogEvents(c) {
   c.querySelector('#recipe-search')?.addEventListener('input', (event) => {
     state.recipeSearch = event.currentTarget.value
-    const results = c.querySelector('#recipe-search-results')
-    if (results) results.innerHTML = renderRecipeList()
-    bindRecipeItemEvents(c)
+    applyRecipeSearch(c.querySelector('#recipe-search-results'))
   })
   c.querySelectorAll('[data-catalog-toggle]').forEach((b) =>
     b.addEventListener('click', toggleCatalogDisclosure),
