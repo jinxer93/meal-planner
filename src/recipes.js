@@ -1,5 +1,5 @@
 import { supabase, unwrap } from './supabase.js'
-import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
+import { escapeHtml, toast, setBusy, clearSubmitted, errorMessage } from './ui.js'
 import { showConfirmDialog } from './dialogs.js'
 import {
   suggestionMutationSeq,
@@ -525,7 +525,7 @@ export async function saveRecipe(event) {
           .single(),
       )
       toast('Recipe added.')
-      form.reset()
+      clearSubmitted(form, data)
       setBusy(button, false)
       setRecipes([...state.recipes.filter((r) => r.id !== added.id), added])
       restoreViewport(viewport, '#recipe-form input[name="name"]')
@@ -563,7 +563,7 @@ export async function saveRecipe(event) {
     updateSuggestionAttentionFromState()
     toast('Suggestion submitted.')
     renderRecipeSuggestionHistoryList()
-    document.querySelector('#recipe-form')?.reset()
+    clearSubmitted(form, data)
     setBusy(button, false)
     restoreViewport(viewport, '#recipe-form input[name="name"]')
     confirmRecipeSuggestionRow(suggestionId)

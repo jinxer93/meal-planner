@@ -35,6 +35,14 @@ export function setBusy(button, busy, label = 'Working...') {
   }
 }
 
+// Clears what was submitted, but keeps anything typed since for the next entry.
+export function clearSubmitted(form, data) {
+  const plain = (value) => value.replaceAll('\r\n', '\n')
+  for (const field of form.querySelectorAll('input, textarea')) {
+    if (plain(field.value) === plain(String(data.get(field.name)))) field.value = ''
+  }
+}
+
 export function errorMessage(error) {
   const code = error?.code
   const raw = error?.message || ''

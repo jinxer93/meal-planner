@@ -1,5 +1,5 @@
 import { supabase, unwrap } from './supabase.js'
-import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
+import { escapeHtml, toast, setBusy, clearSubmitted, errorMessage } from './ui.js'
 import { showConfirmDialog, showPromptDialog } from './dialogs.js'
 import { refresh } from './refresh.js'
 import {
@@ -70,7 +70,8 @@ export function replaceDeletedSection(root, key, nextKey, html) {
 export async function addMeal(event) {
   event.preventDefault()
   const viewport = captureViewport('#meal-form')
-  const form = new FormData(event.currentTarget)
+  const formElement = event.currentTarget
+  const form = new FormData(formElement)
   const button = event.submitter
   const nameInput = document.querySelector('#meal-form input[name="name"]')
   setBusy(button, true, 'Adding...')
@@ -95,7 +96,7 @@ export async function addMeal(event) {
     clearPlannerCache()
     toast('Meal added.')
     if (nameInput) {
-      nameInput.value = ''
+      clearSubmitted(formElement, form)
       if (!isUserInField()) nameInput.focus()
     }
     const root = document.querySelector('#manage-meals')

@@ -1,5 +1,5 @@
 import { supabase, unwrap } from './supabase.js'
-import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
+import { escapeHtml, toast, setBusy, clearSubmitted, errorMessage } from './ui.js'
 import { showConfirmDialog } from './dialogs.js'
 import {
   state,
@@ -155,7 +155,8 @@ export function renderSuggestionHistory() {
 export async function submitInlineSuggestion(event) {
   event.preventDefault()
   const button = event.submitter
-  const form = new FormData(event.currentTarget)
+  const formElement = event.currentTarget
+  const form = new FormData(formElement)
   const category = String(form.get('category'))
   const name = String(form.get('name')).trim()
   sessionStorage.setItem('mealPlannerSuggestionCategory', category)
@@ -192,7 +193,7 @@ export async function submitInlineSuggestion(event) {
     setBusy(button, false)
     const input = document.querySelector('#inline-suggestion-form input[name="name"]')
     if (input) {
-      input.value = ''
+      clearSubmitted(formElement, form)
       if (!isUserInField()) input.focus()
     }
     confirmSuggestionRow(suggestionId)
