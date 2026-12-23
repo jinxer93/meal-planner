@@ -20,6 +20,13 @@ export function daysFrom(start, count) {
   return Array.from({ length: count }, (_, index) => addDays(start, index))
 }
 
+export function removedMealMessage(slotLabel, meal, dates) {
+  const days = dates.map(formatDay)
+  const last = days.pop()
+  const list = days.length ? `${days.join('; ')} and ${last}` : last
+  return `${slotLabel} saved. ${meal} was removed from ${list}.`
+}
+
 export function formatDay(value) {
   return new Intl.DateTimeFormat(undefined, {
     weekday: 'long',

@@ -37,6 +37,8 @@ export const state = {
   // Null when the database does not provide them (20261223000000_list_versions.sql not run).
   listVersions: null,
   selections: [],
+  // Slots emptied by the repeat rule, marked in Plan until filled or Plan is left.
+  clearedSlots: new Set(),
   suggestions: [],
   comments: [],
   revisions: [],

@@ -160,7 +160,7 @@ See [supabase/ops/README.md](supabase/ops/README.md) for exporting a data snapsh
 
 The planner loads its window with two batched RPCs: `get_meal_planner_bootstrap()` for the first four days and `get_meal_planner_range()` when extending with **Plan Ahead**. The window starts at the device's local date and can grow to eight days.
 
-The repeat rule is configurable per household from 0 to 13 days (and separately for Baby Meal when enabled). It is enforced by `set_meal_selection()`: a conflicting past selection raises an error, and conflicting future selections in the same category are cleared. The current slot's selection stays visible even if the meal has since been recycled.
+The repeat rule is configurable per household from 0 to 13 days (and separately for Baby Meal when enabled). It is enforced by `set_meal_selection()`: a conflicting past selection raises an error, and conflicting future selections in the same category are cleared. The message names the days affected, and those slots are outlined until they are filled or Plan is left. The current slot's selection stays visible even if the meal has since been recycled.
 
 ### Suggestion flow
 

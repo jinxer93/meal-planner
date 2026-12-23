@@ -1,6 +1,6 @@
 import { supabase, unwrap } from './supabase.js'
-import { daysFrom, formatDay } from './date.js'
-import { escapeHtml, toast, errorMessage } from './ui.js'
+import { daysFrom, formatDay, removedMealMessage } from './date.js'
+import { escapeHtml, toast, isNoticeShowing, errorMessage } from './ui.js'
 import {
   state,
   titleCase,
@@ -182,6 +182,12 @@ export function populatePlannerOptions(availableRows) {
     }
     select.optionsHeld = false
     if (select.value !== value) select.value = value
+    const slot = `${date}:${category}`
+    if (current) state.clearedSlots.delete(slot)
+    const wasCleared = state.clearedSlots.has(slot)
+    select.classList.toggle('slot-cleared', wasCleared)
+    if (wasCleared) select.setAttribute('aria-description', 'The planned meal was removed')
+    else select.removeAttribute('aria-description')
   })
 }
 
@@ -241,13 +247,11 @@ export async function saveSelection(event) {
     if (epoch === state.authEpoch) {
       const clearedDates = result?.cleared_dates || []
       applyLocalSelection(date, category, mealId, clearedDates)
-      if (clearedDates.length === 1) {
-        toast(`${titleCase(category)} saved. One conflicting future selection was cleared.`)
-      } else if (clearedDates.length > 1) {
-        toast(
-          `${titleCase(category)} saved. ${clearedDates.length} conflicting future selections were cleared.`,
-        )
-      } else {
+      state.clearedSlots.delete(`${date}:${category}`)
+      for (const cleared of clearedDates) state.clearedSlots.add(`${cleared}:${category}`)
+      if (clearedDates.length) {
+        toast(removedMealMessage(titleCase(category), mealName(mealId), clearedDates), 'notice')
+      } else if (!isNoticeShowing()) {
         toast(`${titleCase(category)} saved.`)
       }
     }

@@ -161,6 +161,7 @@ export async function loadView() {
   loadSeq += 1
   const seq = loadSeq
   const isPlanner = state.view === 'planner'
+  if (!isPlanner) state.clearedSlots.clear()
   document.querySelectorAll('.tab').forEach((button) => {
     const active = button.dataset.view === state.view
     button.classList.toggle('active', active)

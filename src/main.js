@@ -54,6 +54,7 @@ function resetAppData() {
   state.plannerCache = new Map()
   state.listVersions = null
   state.selections = []
+  state.clearedSlots = new Set()
   state.suggestions = []
   state.comments = []
   state.revisions = []

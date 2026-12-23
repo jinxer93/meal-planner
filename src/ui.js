@@ -12,8 +12,15 @@ export function toast(message, kind = 'info') {
   el.textContent = message
   el.dataset.kind = kind
   el.classList.add('show')
+  const hide = () => el.classList.remove('show')
+  // Errors and notices stay longer, and a tap dismisses them.
+  el.onclick = hide
   clearTimeout(toast.timer)
-  toast.timer = setTimeout(() => el.classList.remove('show'), 3200)
+  toast.timer = setTimeout(hide, kind === 'info' ? 3200 : 7000)
+}
+
+export function isNoticeShowing() {
+  return Boolean(document.querySelector('#toast.show[data-kind="notice"]'))
 }
 
 export function setBusy(button, busy, label = 'Working...') {

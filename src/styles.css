@@ -371,6 +371,14 @@ textarea {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+.toast.show:not([data-kind="info"]) {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.meal-select.slot-cleared {
+  border-color: #b87a12;
+  box-shadow: 0 0 0 1px #b87a12;
+}
 .toast[data-kind="error"] {
   background: var(--danger);
 }
