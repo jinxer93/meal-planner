@@ -15,13 +15,18 @@ A minimal web based meal planner for two household members, deployed as a static
 - Admin meal catalog and recipe catalog, rename/edit, recycle bin and restore
 - 64-character names and 128-character comments/replies
 - Mobile layout for Safari and Chromium
+- Can be added to a phone's home screen, where it opens in its own window (an internet connection is still needed)
 
 ## Project layout
 
 ```
 meal-planner/
 ├── index.html
-├── public/_headers            # security headers (Cloudflare Pages)
+├── public/
+│   ├── _headers               # security headers (Cloudflare Pages)
+│   ├── manifest.webmanifest   # app name, icons and colours for the home screen
+│   └── icons/                 # browser tab and home-screen icons
+├── assets/app-icon.svg        # source drawing of the home-screen icon
 ├── src/
 │   ├── main.js                # session, bootstrap, background refresh
 │   ├── shell.js               # login, tabs, footer, view loading

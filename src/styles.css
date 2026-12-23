@@ -101,7 +101,8 @@ button:disabled {
 .shell {
   width: min(760px, 100%);
   margin: auto;
-  padding: 16px 14px 32px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 14px
+    calc(32px + env(safe-area-inset-bottom, 0px));
 }
 .brand {
   margin: 0;
@@ -358,7 +359,7 @@ textarea {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   transform: translate(-50%, 20px);
   opacity: 0;
   pointer-events: none;
