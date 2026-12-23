@@ -365,6 +365,8 @@ textarea {
   width: max-content;
   max-width: calc(100% - 28px);
   background: var(--toast);
+  text-align: center;
+  text-wrap: balance;
   color: #fff;
   padding: 11px 14px;
   border-radius: 10px;
