@@ -120,7 +120,11 @@ export async function renderCatalog() {
 }
 export async function openPendingSuggestions() {
   try {
-    await Promise.all([ensureSuggestionData(), ensureRecipeSuggestions()])
+    // Wait for a background reload in progress, so that a new suggestion is included.
+    await Promise.all([
+      state.suggestionLoadPromise || ensureSuggestionData(),
+      state.recipeSuggestionLoadPromise || ensureRecipeSuggestions(),
+    ])
     const mealPending = state.suggestions.some(suggestionNeedsAttention)
     state.manageOpenSections.add(mealPending ? 'meals' : 'recipes')
     state.catalogOpenSections.add(mealPending ? 'suggestions' : 'add-recipes')

@@ -32,6 +32,7 @@ meal-planner/
 │   ├── suggestions.js         # meal suggestions
 │   ├── suggestion-core.js     # shared suggestion logic
 │   ├── settings.js            # settings and housekeeping
+│   ├── list-sync.js           # reloads Manage lists that changed elsewhere
 │   ├── state.js, refresh.js   # shared state, cross-module refresh hooks
 │   ├── supabase.js, date.js, ui.js, dialogs.js, theme.js
 │   └── styles.css
@@ -214,7 +215,7 @@ Recipes and meals are not hard-deleted from the catalog. Admins use `recycle_mea
 - No attachments, rich text, push notifications or general chat.
 - No offline write queue.
 - No past-date browsing or planner history before today.
-- No real-time subscriptions. Changes from other devices load in the background when the app regains focus or Plan is opened, at most every 30 seconds. Open Manage lists redraw the next time Manage is opened.
+- No real-time subscriptions. Changes from other devices load in the background when the app regains focus or a tab is opened, at most every 30 seconds. Recipes and suggestions are downloaded again only if they changed (requires `20261223000000_list_versions.sql`).
 - Signing out affects only the current device.
 
 ## License

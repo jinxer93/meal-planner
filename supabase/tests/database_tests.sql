@@ -102,7 +102,13 @@ select
 
 -- Expected: true, false, false (requires 20261222000000_hardening.sql).
 
--- 8. Manual authenticated/JWT tests should cover:
+-- 8. Confirm the planner bootstrap returns list versions.
+select pg_get_functiondef('public.get_meal_planner_bootstrap(date,integer)'::regprocedure)
+  like '%versions_json%' as has_list_versions;
+
+-- Expected: true (requires 20261223000000_list_versions.sql).
+
+-- 9. Manual authenticated/JWT tests should cover:
 --    a. anon cannot SELECT any table.
 --    b. household A cannot read/write household B.
 --    c. member cannot insert/update approved meals or recipes.

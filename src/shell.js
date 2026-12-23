@@ -5,6 +5,7 @@ import { state, scrollBehavior, plannerCacheKey } from './state.js'
 import { renderPlanner, mergeSelections, mergeAvailability } from './planner.js'
 import { renderCatalog } from './manage.js'
 import { refresh } from './refresh.js'
+import { syncChangedLists } from './list-sync.js'
 
 const app = document.querySelector('#app')
 
@@ -62,12 +63,7 @@ export function renderShell() {
   document.querySelectorAll('[data-view]').forEach((button) =>
     button.addEventListener('click', async () => {
       const nextView = button.dataset.view
-      if (nextView === 'catalog' && state.view !== 'catalog') {
-        state.manageOpenSections.clear()
-        state.catalogOpenSections.clear()
-        state.suggestionsSectionLoaded = false
-        state.recipeSuggestionsLoaded = false
-      }
+      if (nextView === 'catalog' && state.view !== 'catalog') resetManage()
       state.view = nextView
       await loadView()
     }),
@@ -97,10 +93,18 @@ export function updateFooterAction() {
   button.textContent = ''
   button.onclick = null
 }
-async function openManageSettings() {
-  state.view = 'catalog'
+function resetManage() {
   state.manageOpenSections.clear()
   state.catalogOpenSections.clear()
+  // Without list versions there is no way to tell what changed, so reload everything.
+  if (state.listVersions) return
+  state.recipesLoaded = false
+  state.suggestionsSectionLoaded = false
+  state.recipeSuggestionsLoaded = false
+}
+async function openManageSettings() {
+  resetManage()
+  state.view = 'catalog'
   state.manageOpenSections.add('settings')
   await loadView()
   requestAnimationFrame(() => {
@@ -180,6 +184,8 @@ export async function loadView() {
       updateFooterAction()
     }
   }
-  // Runs in the background; the cached planner is already on screen.
-  if (isPlanner && seq === loadSeq) void refresh.planner()
+  if (seq !== loadSeq) return
+  // Both run in the background; the saved data is already on screen.
+  syncChangedLists()
+  void refresh.planner()
 }

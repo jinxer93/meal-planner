@@ -213,6 +213,7 @@ async function runCleanup(kind, button) {
       removeLinkedSuggestions(linked)
       state.mealsLoaded = false
       state.recipesLoaded = false
+      state.recipeLoadPromise = null
       clearPlannerCache()
       toast(
         `Deleted ${result.meals || 0} recycled meal(s) and ${result.recipes || 0} recycled recipe(s).`,

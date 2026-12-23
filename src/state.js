@@ -33,6 +33,9 @@ export const state = {
   plannerCache: new Map(),
   // Bumped by every local change that affects the planner, so slower reads can be discarded.
   plannerVersion: 0,
+  // Latest list versions from the server; an entry is removed once handled.
+  // Null when the database does not provide them (20261223000000_list_versions.sql not run).
+  listVersions: null,
   selections: [],
   suggestions: [],
   comments: [],
@@ -103,6 +106,12 @@ export function plannerCacheKey(startDate, dayCount) {
 export function clearPlannerCache() {
   state.plannerVersion += 1
   state.plannerCache.clear()
+}
+
+// A list version is its row count and latest change time.
+export function listChanged(rows, version) {
+  const latest = rows.reduce((max, row) => Math.max(max, Date.parse(row.updated_at) || 0), 0)
+  return rows.length !== version.count || latest !== (Date.parse(version.updated_at) || 0)
 }
 
 export function currentTimestamp() {

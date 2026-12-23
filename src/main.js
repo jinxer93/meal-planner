@@ -21,6 +21,8 @@ import {
   renderRecipeAddSection,
   renderRecipeSuggestionHistoryList,
 } from './recipes.js'
+import { redrawMealList } from './meal-catalog.js'
+import { syncChangedLists } from './list-sync.js'
 import { renderCatalog } from './manage.js'
 import { renderLogin, renderShell, loadView, updateFooterAction } from './shell.js'
 
@@ -51,6 +53,7 @@ function resetAppData() {
   state.recipeSuggestionLoadPromise = null
   state.manageOpenSections = new Set()
   state.plannerCache = new Map()
+  state.listVersions = null
   state.selections = []
   state.suggestions = []
   state.comments = []
@@ -113,6 +116,7 @@ function applyBootstrap(data) {
   state.mealsLoaded = true
   state.selections = data.selections || []
   state.suggestionsNeedAttention = Boolean(data.suggestions_need_attention)
+  state.listVersions = data.versions || null
   state.startDate = data.window?.start_date || state.startDate
   state.plannerDayCount = data.window?.days || 4
   state.plannerCache.set(plannerCacheKey(state.startDate, state.plannerDayCount), {
@@ -152,12 +156,17 @@ async function refreshPlannerData() {
       return
     }
     const attention = state.suggestionsNeedAttention
+    const previousMeals = JSON.stringify(state.meals)
     state.plannerCache.clear()
     applyBootstrap(data)
     if (mutationSeq !== suggestionMutationSeq) state.suggestionsNeedAttention = attention
     updatePendingSuggestionButton()
-    // Manage keeps its current markup so that open forms are not lost.
-    if (state.view !== 'planner') return
+    // In Manage only changed lists are redrawn, so that open forms are not lost.
+    if (state.view !== 'planner') {
+      if (JSON.stringify(state.meals) !== previousMeals) redrawMealList()
+      syncChangedLists()
+      return
+    }
     await renderPlanner()
     if (dateChanged) updateFooterAction()
   } catch (error) {
@@ -170,7 +179,9 @@ async function refreshPlannerData() {
 let suggestionRefreshInFlight = false
 let lastSuggestionRefresh = 0
 
+// Only for a database without list versions; otherwise the planner refresh covers this.
 async function refreshSuggestionsOnReturn() {
+  if (state.listVersions) return
   if (!state.user || !state.household || document.visibilityState !== 'visible') return
   if (suggestionRefreshInFlight) return
   const now = Date.now()

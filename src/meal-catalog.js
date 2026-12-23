@@ -56,6 +56,14 @@ export function renderMealCategoryResults(isAdmin) {
   )
 }
 
+export function redrawMealList() {
+  const root = document.querySelector('#manage-meals')
+  const results = root?.querySelector('#meal-category-results')
+  if (!results) return
+  results.innerHTML = renderMealCategoryResults(state.membership.role === 'admin')
+  bindMealCategoryEvents(root)
+}
+
 export async function addMeal(event) {
   event.preventDefault()
   const viewport = captureViewport('#meal-form')

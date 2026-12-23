@@ -42,6 +42,8 @@ export async function ensureRecipes(force = false) {
     .order('name')
     .then((result) => {
       if (epoch !== state.authEpoch) return
+      // Replaced by a newer load, or abandoned because a recipe was changed meanwhile.
+      if (state.recipeLoadPromise !== promise) return state.recipeLoadPromise
       state.recipes = unwrap(result)
       state.recipesLoaded = true
     })
@@ -298,6 +300,7 @@ export async function saveRecipeEdit(event) {
         .select(recipeColumns)
         .single(),
     )
+    state.recipeLoadPromise = null
     state.recipes = state.recipes.map((recipe) => (recipe.id === updated.id ? updated : recipe))
     toast('Recipe updated.')
     await renderRecipesSection()
@@ -342,6 +345,20 @@ export async function renderRecipesSection(force = false) {
   c.innerHTML = `<input id="recipe-search" class="catalog-search" type="search" value="${escapeHtml(state.recipeSearch)}" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off"><div id="recipe-search-results">${renderRecipeList()}</div>${deleted.length ? renderCatalogDisclosure('deleted-recipes', 'Recently Deleted', renderDeletedRecipes(deleted, state.membership.role === 'admin')) : ''}${renderCatalogDisclosure('add-recipes', 'Add Recipe', '')}`
   bindRecipeCatalogEvents(c)
   if (state.catalogOpenSections.has('add-recipes')) await renderRecipeAddSection(force)
+}
+// Redraws only the list. An open edit form is left alone; closing it redraws the section.
+export function redrawRecipeList() {
+  const c = document.querySelector('#manage-recipes')
+  const results = c?.querySelector('#recipe-search-results')
+  if (!results || c.querySelector('[data-edit-recipe-form]')) return
+  const focusedId = results.contains(document.activeElement)
+    ? document.activeElement.closest('[data-recipe]')?.dataset.recipe
+    : null
+  results.innerHTML = renderRecipeList()
+  bindRecipeItemEvents(results)
+  if (focusedId) {
+    results.querySelector(`[data-recipe-toggle="${focusedId}"]`)?.focus({ preventScroll: true })
+  }
 }
 export function bindRecipeCatalogEvents(c) {
   c.querySelector('#recipe-search')?.addEventListener('input', (event) => {
@@ -578,6 +595,8 @@ export function showRecipeReview(suggestion, admin) {
       )
       const changedAt = currentTimestamp()
       if (admin) {
+        state.recipeLoadPromise = null
+        state.recipes = state.recipes.filter((recipe) => recipe.id !== result)
         state.recipes.push({
           id: result,
           household_id: state.household.id,
