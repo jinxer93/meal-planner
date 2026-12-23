@@ -22,7 +22,7 @@ import {
   renderRecipeSuggestionHistoryList,
 } from './recipes.js'
 import { syncChangedLists } from './list-sync.js'
-import { renderCatalog, redrawMealList } from './manage.js'
+import { renderCatalog, redrawMealList, setMeals } from './manage.js'
 import { renderLogin, renderShell, loadView, updateFooterAction } from './shell.js'
 
 const app = document.querySelector('#app')
@@ -232,6 +232,7 @@ function renderFatal(error) {
 }
 
 refresh.catalog = renderCatalog
+refresh.meals = setMeals
 refresh.suggestions = renderSuggestionsSection
 refresh.recipeAdd = renderRecipeAddSection
 refresh.planner = refreshPlannerData

@@ -21,7 +21,11 @@ import {
   bindMealCategoryEvents,
   replaceDeletedSection,
 } from './meal-catalog.js'
-import { ensureSuggestionData, renderSuggestionsSection } from './suggestions.js'
+import {
+  ensureSuggestionData,
+  renderSuggestionsSection,
+  renderSuggestionHistory,
+} from './suggestions.js'
 import {
   ensureRecipes,
   ensureRecipeSuggestions,
@@ -174,6 +178,13 @@ export function redrawMealList() {
   bindMealCategoryEvents(root)
   if (deleted) bindDeletedMealEvents(deleted)
 }
+// Shows a change made here without reloading or rebuilding open forms.
+export function setMeals(meals) {
+  state.meals = meals
+  clearPlannerCache()
+  redrawMealList()
+  renderSuggestionHistory()
+}
 function bindDeletedMealEvents(root) {
   root
     .querySelectorAll('[data-restore-meal]')
@@ -195,10 +206,8 @@ export async function restoreDeletedMeal(event) {
   const viewport = captureViewport('[data-manage-toggle="meals"]')
   try {
     unwrap(await supabase.rpc('restore_meal', { requested_meal_id: id }))
-    state.mealsLoaded = false
-    clearPlannerCache()
     toast('Meal restored.')
-    await renderCatalog()
+    setMeals(state.meals.map((m) => (m.id === id ? { ...m, is_active: true } : m)))
     restoreViewport(viewport, '[data-manage-toggle="meals"]')
   } catch (error) {
     toast(errorMessage(error), 'error')
@@ -219,10 +228,8 @@ export async function permanentlyDeleteMeal(event) {
   try {
     unwrap(await supabase.rpc('permanently_delete_meal', { requested_meal_id: id }))
     removeLinkedSuggestions({ mealIds: [id] })
-    state.mealsLoaded = false
-    clearPlannerCache()
     toast('Meal permanently deleted.')
-    await renderCatalog()
+    setMeals(state.meals.filter((m) => m.id !== id))
     restoreViewport(viewport, '[data-manage-toggle="meals"]')
   } catch (error) {
     toast(errorMessage(error), 'error')

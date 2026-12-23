@@ -146,10 +146,8 @@ export async function toggleRecycle(event) {
   const viewport = captureViewport('[data-manage-toggle="meals"]')
   try {
     unwrap(await supabase.rpc('recycle_meal', { requested_meal_id: meal.id }))
-    state.mealsLoaded = false
-    clearPlannerCache()
     toast('Moved to Recently Deleted.')
-    await refresh.catalog()
+    refresh.meals(state.meals.map((m) => (m.id === meal.id ? { ...m, is_active: false } : m)))
     restoreViewport(viewport, '[data-manage-toggle="meals"]')
   } catch (error) {
     toast(errorMessage(error), 'error')

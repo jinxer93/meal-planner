@@ -308,18 +308,8 @@ export function editRecipe(event) {
 function closeRecipeEdit(form) {
   const id = form.dataset.editRecipeForm
   form.remove()
-  const results = document.querySelector('#recipe-search-results')
-  if (!results) return
-  if (results.querySelector('[data-edit-recipe-form]')) {
-    const card = results.querySelector(`[data-recipe="${id}"]`)
-    const recipe = state.recipes.find((r) => r.id === id && r.is_active)
-    if (card && recipe) {
-      card.outerHTML = renderRecipeCard(recipe)
-      bindRecipeItemEvents(results.querySelector(`[data-recipe="${id}"]`))
-    } else card?.remove()
-    applyRecipeSearch(results)
-  } else redrawRecipeList()
-  results.querySelector(`[data-recipe-toggle="${id}"]`)?.focus({ preventScroll: true })
+  redrawRecipeList({ aroundEdits: true })
+  document.querySelector(`[data-recipe-toggle="${id}"]`)?.focus({ preventScroll: true })
 }
 export async function saveRecipeEdit(event) {
   event.preventDefault()
@@ -370,10 +360,9 @@ export async function toggleRecipeRecycle(event) {
   setBusy(button, true, 'Deleting...')
   try {
     unwrap(await supabase.rpc('recycle_recipe', { requested_recipe_id: recipe.id }))
-    state.recipesLoaded = false
     state.expandedRecipes.delete(recipe.id)
     toast('Moved to Recently Deleted.')
-    await renderRecipesSection(true)
+    setRecipes(state.recipes.map((r) => (r.id === recipe.id ? { ...r, is_active: false } : r)))
     restoreViewport(viewport, '[data-manage-toggle="recipes"]')
   } catch (error) {
     setBusy(button, false)
@@ -381,17 +370,18 @@ export async function toggleRecipeRecycle(event) {
   }
 }
 
-export async function renderRecipesSection(force = false) {
+export async function renderRecipesSection() {
   const c = document.querySelector('#manage-recipes')
   if (!c) return
-  await ensureRecipes(force)
+  await ensureRecipes()
   c.innerHTML = `<input id="recipe-search" class="catalog-search" type="search" value="${escapeHtml(state.recipeSearch)}" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off"><div id="recipe-search-results">${renderRecipeList()}</div>${renderDeletedRecipesSection()}${renderCatalogDisclosure('add-recipes', 'Add Recipe', '')}`
   applyRecipeSearch(c.querySelector('#recipe-search-results'))
   bindRecipeCatalogEvents(c)
-  if (state.catalogOpenSections.has('add-recipes')) await renderRecipeAddSection(force)
+  if (state.catalogOpenSections.has('add-recipes')) await renderRecipeAddSection()
 }
-// Redraws only the list and Recently Deleted. An open edit form is left alone; closing it redraws the list.
-export function redrawRecipeList() {
+// Updates the list and Recently Deleted in place. With an edit open, a background
+// refresh waits for it to close; a change made here is drawn around it.
+export function redrawRecipeList({ aroundEdits = false } = {}) {
   const c = document.querySelector('#manage-recipes')
   const results = c?.querySelector('#recipe-search-results')
   if (!results) return
@@ -402,16 +392,38 @@ export function redrawRecipeList() {
     renderDeletedRecipesSection(),
   )
   if (deleted) bindDeletedRecipeEvents(deleted)
-  if (c.querySelector('[data-edit-recipe-form]')) return
-  const focusedId = results.contains(document.activeElement)
-    ? document.activeElement.closest('[data-recipe]')?.dataset.recipe
-    : null
-  results.innerHTML = renderRecipeList()
-  applyRecipeSearch(results)
-  bindRecipeItemEvents(results)
-  if (focusedId) {
-    results.querySelector(`[data-recipe-toggle="${focusedId}"]`)?.focus({ preventScroll: true })
+  const isEditing = (card) => Boolean(card.querySelector('[data-edit-recipe-form]'))
+  const cards = [...results.querySelectorAll('[data-recipe]')]
+  const editing = new Map(cards.filter(isEditing).map((card) => [card.dataset.recipe, card]))
+  if (editing.size && !aroundEdits) return
+  const focused = document.activeElement?.closest('#recipe-search-results [data-recipe]')
+
+  const fresh = document.createElement('template')
+  fresh.innerHTML = renderRecipeList()
+  for (const card of cards) if (!editing.has(card.dataset.recipe)) card.remove()
+  // Cards being edited are never moved, as that would drop focus and close the keyboard.
+  const list = results.firstElementChild
+  let next = list.firstElementChild
+  for (const card of fresh.content.querySelectorAll('[data-recipe]')) {
+    const kept = editing.get(card.dataset.recipe)
+    if (kept) next = kept.nextElementSibling
+    else {
+      list.insertBefore(card, next)
+      bindRecipeItemEvents(card)
+    }
   }
+  applyRecipeSearch(results)
+  if (focused && !focused.isConnected) {
+    results
+      .querySelector(`[data-recipe-toggle="${focused.dataset.recipe}"]`)
+      ?.focus({ preventScroll: true })
+  }
+}
+// Shows a change made here without reloading; a load already in progress is out of date.
+function setRecipes(recipes) {
+  state.recipeLoadPromise = null
+  state.recipes = recipes
+  redrawRecipeList({ aroundEdits: true })
 }
 export function bindRecipeCatalogEvents(c) {
   c.querySelector('#recipe-search')?.addEventListener('input', (event) => {
@@ -450,11 +462,11 @@ export function bindRecipeItemEvents(c) {
     b.addEventListener('click', toggleRecipeRecycle),
   )
 }
-export async function renderRecipeAddSection(force = false) {
+export async function renderRecipeAddSection() {
   const c = document.querySelector('#catalog-section-add-recipes')
   if (!c) return
   const admin = state.membership.role === 'admin'
-  await ensureRecipeSuggestions(force)
+  await ensureRecipeSuggestions()
   c.innerHTML = `<form id="recipe-form" class="stack"><label>Recipe name<input name="name" maxlength="64" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required></textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required></textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3"></textarea></label><button class="btn" type="submit">${admin ? 'Add recipe' : 'Submit suggestion'}</button></form><div id="recipe-suggestion-history" class="stack suggestion-list-block"><h3>${admin ? 'Review Suggestions' : 'My Suggestions'}</h3>${renderRecipeSuggestionHistory()}</div>`
   c.querySelector('#recipe-form').addEventListener('submit', saveRecipe)
   c.querySelectorAll('[data-recipe-action]').forEach((b) =>
@@ -490,7 +502,8 @@ export function renderRecipeSuggestionHistoryList() {
 export async function saveRecipe(event) {
   event.preventDefault()
   const button = event.submitter
-  const data = new FormData(event.currentTarget)
+  const form = event.currentTarget
+  const data = new FormData(form)
   const args = {
     name: String(data.get('name')).trim(),
     ingredients: String(data.get('ingredients')).trim(),
@@ -502,16 +515,17 @@ export async function saveRecipe(event) {
 
   try {
     if (state.membership.role === 'admin') {
-      unwrap(
-        await supabase.from('recipes').insert({
-          household_id: state.household.id,
-          ...args,
-          created_by: state.user.id,
-        }),
+      const added = unwrap(
+        await supabase
+          .from('recipes')
+          .insert({ household_id: state.household.id, ...args, created_by: state.user.id })
+          .select(recipeColumns)
+          .single(),
       )
-      state.recipesLoaded = false
       toast('Recipe added.')
-      await renderRecipesSection(true)
+      form.reset()
+      setBusy(button, false)
+      setRecipes([...state.recipes.filter((r) => r.id !== added.id), added])
       restoreViewport(viewport, '#recipe-form input[name="name"]')
       return
     }
@@ -600,7 +614,7 @@ export async function recipeSuggestionAction(event) {
       })
       toast('Suggestion withdrawn.')
       updateSuggestionAttentionFromState()
-      await renderRecipesSection()
+      renderRecipeSuggestionHistoryList()
       scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
       document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
     } catch (error) {
@@ -616,7 +630,7 @@ export function showRecipeReview(suggestion, admin) {
   const container = document.querySelector('#catalog-section-add-recipes')
   container.innerHTML = `<section class="card stack"><h3>${admin ? 'Review' : 'Revise and resubmit'}</h3>${renderRecipeConversation(suggestion)}<form id="recipe-review-form" class="stack"><label>Recipe name<input name="name" maxlength="64" value="${escapeHtml(suggestion.name)}" required></label><label>Ingredients<textarea name="ingredients" maxlength="4000" rows="6" required>${escapeHtml(suggestion.ingredients)}</textarea></label><label>Method<textarea name="method" maxlength="8000" rows="8" required>${escapeHtml(suggestion.method)}</textarea></label><label>Notes<textarea name="notes" maxlength="2000" rows="3">${escapeHtml(suggestion.notes || '')}</textarea></label>${admin ? '<label>Reason for return/rejection<textarea name="reason" maxlength="128" rows="3"></textarea></label>' : '<label>Reply (optional)<textarea name="reply" maxlength="128" rows="3"></textarea></label>'}<div class="row wrap"><button class="btn" type="submit">${admin ? 'Approve' : 'Resubmit'}</button>${admin ? '<button class="btn secondary" type="button" data-recipe-decision="return">Return</button><button class="btn caution" type="button" data-recipe-decision="reject">Reject</button>' : ''}<button class="btn ghost" type="button" id="cancel-recipe-review">Cancel</button></div></form></section>`
   scrollElementToTop(container.firstElementChild)
-  container.querySelector('#cancel-recipe-review').onclick = () => renderRecipesSection()
+  container.querySelector('#cancel-recipe-review').onclick = () => renderRecipeAddSection()
   const form = container.querySelector('#recipe-review-form')
 
   form.onsubmit = async (event) => {
@@ -654,9 +668,7 @@ export function showRecipeReview(suggestion, admin) {
       )
       const changedAt = currentTimestamp()
       if (admin) {
-        state.recipeLoadPromise = null
-        state.recipes = state.recipes.filter((recipe) => recipe.id !== result)
-        state.recipes.push({
+        const approved = {
           id: result,
           household_id: state.household.id,
           name,
@@ -668,8 +680,8 @@ export function showRecipeReview(suggestion, admin) {
           recycled_at: null,
           created_at: changedAt,
           updated_at: changedAt,
-        })
-        state.recipesLoaded = true
+        }
+        setRecipes([...state.recipes.filter((recipe) => recipe.id !== result), approved])
         let revision = suggestion.revision
         if (
           name !== suggestion.name ||
@@ -724,7 +736,7 @@ export function showRecipeReview(suggestion, admin) {
         toast('Suggestion resubmitted.')
       }
       updateSuggestionAttentionFromState()
-      await renderRecipesSection()
+      await renderRecipeAddSection()
       scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
       document.querySelector('[data-catalog-toggle="add-recipes"]')?.focus({ preventScroll: true })
     } catch (error) {
@@ -758,7 +770,7 @@ export function showRecipeReview(suggestion, admin) {
         })
         toast(rejecting ? 'Suggestion rejected.' : 'Suggestion returned.')
         updateSuggestionAttentionFromState()
-        await renderRecipesSection()
+        await renderRecipeAddSection()
         scrollElementToTop(document.querySelector('#recipe-suggestion-history'), 'auto')
         document
           .querySelector('[data-catalog-toggle="add-recipes"]')
@@ -772,16 +784,12 @@ export function showRecipeReview(suggestion, admin) {
 }
 
 export async function restoreDeletedRecipe(event) {
+  const id = event.currentTarget.dataset.restoreRecipe
   const viewport = captureViewport('[data-manage-toggle="recipes"]')
   try {
-    unwrap(
-      await supabase.rpc('restore_recipe', {
-        requested_recipe_id: event.currentTarget.dataset.restoreRecipe,
-      }),
-    )
-    state.recipesLoaded = false
+    unwrap(await supabase.rpc('restore_recipe', { requested_recipe_id: id }))
     toast('Recipe restored.')
-    await renderRecipesSection(true)
+    setRecipes(state.recipes.map((r) => (r.id === id ? { ...r, is_active: true } : r)))
     restoreViewport(viewport, '[data-manage-toggle="recipes"]')
   } catch (error) {
     toast(errorMessage(error), 'error')
@@ -803,10 +811,10 @@ export async function permanentlyDeleteRecipe(event) {
   try {
     unwrap(await supabase.rpc('permanently_delete_recipe', { requested_recipe_id: id }))
     removeLinkedSuggestions({ recipeIds: [id] })
-    state.recipesLoaded = false
     state.expandedRecipes.delete(id)
     toast('Recipe permanently deleted.')
-    await renderRecipesSection(true)
+    setRecipes(state.recipes.filter((r) => r.id !== id))
+    renderRecipeSuggestionHistoryList()
     restoreViewport(viewport, '[data-manage-toggle="recipes"]')
   } catch (error) {
     toast(errorMessage(error), 'error')
@@ -838,12 +846,11 @@ export async function confirmScopedRecycleClear(event) {
     removeLinkedSuggestions(
       scope === 'meals' ? { mealIds: recycledIds } : { recipeIds: recycledIds },
     )
-    state.mealsLoaded = false
-    state.recipesLoaded = false
-    clearPlannerCache()
     toast(`Deleted ${result[scope] || 0} recycled ${scope}.`)
-    if (scope === 'recipes') await renderRecipesSection(true)
-    else await refresh.catalog()
+    if (scope === 'recipes') {
+      setRecipes(state.recipes.filter((r) => !recycledIds.includes(r.id)))
+      renderRecipeSuggestionHistoryList()
+    } else refresh.meals(state.meals.filter((m) => !recycledIds.includes(m.id)))
     restoreViewport(viewport, anchor)
   } catch (error) {
     toast(errorMessage(error), 'error')
