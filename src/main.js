@@ -3,12 +3,13 @@ import { supabase, supabaseConfigError, unwrap } from './supabase.js'
 import { localISO } from './date.js'
 import { escapeHtml, setBusy, errorMessage } from './ui.js'
 import { savedTheme, applyTheme } from './theme.js'
+import { savedAppIcon, applyAppIcon } from './app-icon.js'
 import {
   updateSuggestionAttentionFromState,
   updatePendingSuggestionButton,
   suggestionMutationSeq,
 } from './suggestion-core.js'
-import { state, themeStorageKey, plannerCacheKey } from './state.js'
+import { state, themeStorageKey, appIconStorageKey, plannerCacheKey } from './state.js'
 import { renderPlanner, hasPendingPlannerSaves, isPlannerEngaged } from './planner.js'
 import { refresh } from './refresh.js'
 import {
@@ -85,10 +86,12 @@ async function acceptSession(session) {
   loadingUserId = nextUserId
   if (!session) {
     applyTheme('system')
+    applyAppIcon('default')
     renderLogin()
     return
   }
   applyTheme(savedTheme(themeStorageKey()))
+  applyAppIcon(savedAppIcon(appIconStorageKey()))
 
   const epoch = state.authEpoch
   try {

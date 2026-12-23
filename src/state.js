@@ -113,6 +113,10 @@ export function themeStorageKey() {
   return state.user ? `mealPlannerTheme:${state.user.id}` : null
 }
 
+export function appIconStorageKey() {
+  return state.user ? `mealPlannerAppIcon:${state.user.id}` : null
+}
+
 export function plannerCacheKey(startDate, dayCount) {
   return `${state.household.id}:${startDate}:${dayCount}:${state.household.gap}:${Number(state.household.baby_meal_enabled)}:${state.household.baby_meal_gap}`
 }

@@ -30,10 +30,10 @@ test('a failed start offers Retry, which loads the plan', async (t) => {
   await eventually(() => app.find('.day').count(), 4)
 })
 
-test('the home-screen details and every icon load', async (t) => {
-  const app = await openApp(t)
+// Checks the home-screen details and that every icon loads, and returns the link addresses.
+async function checkIcons(app) {
   const session = await app.page.context().newCDPSession(app.page)
-  const { data, errors } = await session.send('Page.getAppManifest')
+  const { url, data, errors } = await session.send('Page.getAppManifest')
   assert.deepEqual(errors, [])
   const manifest = JSON.parse(data)
   assert.equal(manifest.display, 'standalone')
@@ -48,9 +48,59 @@ test('the home-screen details and every icon load', async (t) => {
   for (const icon of manifest.icons) {
     assert.equal(`${await width(icon.src)}`, icon.sizes.split('x')[0], icon.src)
   }
-  const links = await app
-    .find('link[rel*=icon]')
-    .evaluateAll((elements) => elements.map((element) => element.href))
+  const links = await iconLinks(app)
   assert.equal(links.length, 3)
   for (const link of links) assert.ok(await width(link), link)
+  return { manifest, files: [...links, new URL(url).pathname] }
+}
+
+const iconLinks = (app) =>
+  app
+    .find('link[rel*=icon]')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute('href')))
+
+const defaultFiles = [
+  '/icons/tab-48.png',
+  '/icons/tab.svg',
+  '/icons/apple-touch-icon.png',
+  '/manifest.webmanifest',
+]
+const plantFiles = [
+  '/icons/plant/tab-48.png',
+  '/icons/plant/tab.svg',
+  '/icons/plant/apple-touch-icon.png',
+  '/manifest-plant.webmanifest',
+]
+
+test('the home-screen details and every icon load', async (t) => {
+  const app = await openApp(t)
+  assert.deepEqual((await checkIcons(app)).files, defaultFiles)
+})
+
+test('the Plant icon is used at once, kept after a reload and undone by Default', async (t) => {
+  const app = await openApp(t)
+  const before = await checkIcons(app)
+  await app.manage('settings')
+  const requests = await app.requestsDuring(() =>
+    app.find('#icon-select').selectOption({ label: 'Plant' }),
+  )
+  assert.deepEqual(requests, [])
+  const plant = await checkIcons(app)
+  assert.deepEqual(plant.files, plantFiles)
+  // Only the icons differ, so phones see the same app.
+  assert.deepEqual({ ...plant.manifest, icons: [] }, { ...before.manifest, icons: [] })
+
+  await app.page.reload()
+  await app.find('.day').first().waitFor()
+  assert.deepEqual((await checkIcons(app)).files, plantFiles)
+  await app.manage('settings')
+  assert.equal(await app.find('#icon-select').inputValue(), 'plant')
+
+  await app.find('#icon-select').selectOption({ label: 'Default' })
+  assert.deepEqual((await checkIcons(app)).files, defaultFiles)
+
+  await app.find('#icon-select').selectOption({ label: 'Plant' })
+  await app.click('#household-sign-out')
+  await app.find('#login-form').waitFor()
+  assert.deepEqual((await checkIcons(app)).files, defaultFiles)
 })

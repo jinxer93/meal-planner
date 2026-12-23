@@ -2,11 +2,13 @@ import { supabase, unwrap } from './supabase.js'
 import { localISO } from './date.js'
 import { escapeHtml, toast, setBusy, errorMessage } from './ui.js'
 import { savedTheme, saveTheme } from './theme.js'
+import { savedAppIcon, saveAppIcon } from './app-icon.js'
 import { showConfirmDialog } from './dialogs.js'
 import { noteSuggestionMutation, removeLinkedSuggestions } from './suggestion-core.js'
 import {
   state,
   themeStorageKey,
+  appIconStorageKey,
   clearPlannerCache,
   captureViewport,
   restoreViewport,
@@ -103,6 +105,7 @@ export async function saveBabyMealEnabled(event) {
 export function renderSettingsContent() {
   const isAdmin = state.membership.role === 'admin'
   const theme = savedTheme(themeStorageKey())
+  const icon = savedAppIcon(appIconStorageKey())
   return `
     <section class="settings-panel stack">
       <label class="settings-control-row" for="theme-select"><span>Theme</span><select id="theme-select" aria-label="Theme">
@@ -110,6 +113,11 @@ export function renderSettingsContent() {
         <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option>
         <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
       </select></label>
+      <label class="settings-control-row" for="icon-select"><span>Icon</span><select id="icon-select" aria-label="Icon" aria-describedby="icon-hint">
+        <option value="default" ${icon === 'default' ? 'selected' : ''}>Default</option>
+        <option value="plant" ${icon === 'plant' ? 'selected' : ''}>Plant</option>
+      </select></label>
+      <p id="icon-hint" class="muted">To change an icon already on your home screen, choose it here in your browser, then remove the app and add it again.</p>
     </section>
 	<section class="settings-panel stack">
 	  <div><h2>Meal Scheduling</h2><p class="muted">${isAdmin ? 'Minimum number of days before the same meal is permitted again:' : `Standard meals can be repeated after ${state.household.gap} days.`}</p></div>
@@ -153,6 +161,9 @@ export function bindSettingsEvents() {
   const isAdmin = state.membership.role === 'admin'
   document.querySelector('#theme-select')?.addEventListener('change', (event) => {
     saveTheme(themeStorageKey(), event.currentTarget.value)
+  })
+  document.querySelector('#icon-select')?.addEventListener('change', (event) => {
+    saveAppIcon(appIconStorageKey(), event.currentTarget.value)
   })
   document
     .querySelector('#household-sign-out')

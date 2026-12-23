@@ -17,6 +17,16 @@ const icons = [
   { from: 'assets/app-icon.svg', to: 'app-512.png', size: 512, corner: 0.22 },
   { from: 'assets/app-icon-round.svg', to: 'app-maskable-512.png', size: 512, corner: 0 },
   { from: 'public/icons/tab.svg', to: 'tab-48.png', size: 48, corner: 0 },
+  { from: 'assets/app-icon-plant.svg', to: 'plant/apple-touch-icon.png', size: 180, corner: 0 },
+  { from: 'assets/app-icon-plant.svg', to: 'plant/app-192.png', size: 192, corner: 0.22 },
+  { from: 'assets/app-icon-plant.svg', to: 'plant/app-512.png', size: 512, corner: 0.22 },
+  {
+    from: 'assets/app-icon-plant-round.svg',
+    to: 'plant/app-maskable-512.png',
+    size: 512,
+    corner: 0,
+  },
+  { from: 'public/icons/plant/tab.svg', to: 'plant/tab-48.png', size: 48, corner: 0 },
 ]
 
 const browser = [

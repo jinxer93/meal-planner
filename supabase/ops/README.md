@@ -21,7 +21,7 @@ before or after it are interchangeable.
 
 Exact ids, timestamps, statuses, revisions and approval links are preserved.
 
-**Not included:** auth accounts and passwords, per-user theme (localStorage),
+**Not included:** auth accounts and passwords, per-user theme and icon (localStorage),
 function definitions/grants, hosting configuration, or Supabase project
 settings. The two existing auth accounts must stay in place; the restore aborts
 if the snapshot references a user id that no longer exists.

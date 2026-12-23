@@ -191,6 +191,7 @@ export class FakeServer {
       expires_in: 86_400,
       user: { id: 'me' },
     }),
+    'auth logout': () => null,
     get_meal_planner_bootstrap: (body) => ({
       household: { id: 'home', name: 'Home', gap: this.gap, baby_meal_enabled: false },
       membership: { role: this.role, display_name: 'Tester' },

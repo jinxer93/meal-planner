@@ -39,7 +39,7 @@ meal-planner/
 │   ├── settings.js            # settings and housekeeping
 │   ├── list-sync.js           # reloads Manage lists that changed elsewhere
 │   ├── state.js, refresh.js   # shared state, cross-module refresh hooks
-│   ├── supabase.js, date.js, ui.js, dialogs.js, theme.js
+│   ├── supabase.js, date.js, ui.js, dialogs.js, theme.js, app-icon.js
 │   └── styles.css
 ├── scripts/                   # snapshot export and restore, icon export
 ├── test/                      # unit tests (npm test)
@@ -157,7 +157,7 @@ GitHub Actions runs the same five on every push to `test` or `main` (`.github/wo
 
 ### Icons
 
-The drawings are `assets/app-icon.svg`, `assets/app-icon-round.svg` (smaller dishes, for round Android icons) and `public/icons/tab.svg` (browser tab). After editing one, run `npm run icons` to recreate the PNG files. It uses the installed Edge or Chrome.
+The drawings are `assets/app-icon.svg`, `assets/app-icon-round.svg` (smaller dishes, for round Android icons) and `public/icons/tab.svg` (browser tab). The Plant choice in Settings uses `assets/app-icon-plant.svg`, `assets/app-icon-plant-round.svg` and `public/icons/plant/tab.svg`, with its own `public/manifest-plant.webmanifest`; keep the two manifests alike apart from the icon paths. After editing a drawing, run `npm run icons` to recreate the PNG files. It uses the installed Edge or Chrome.
 
 ## 6. Deploy to Cloudflare Pages
 
