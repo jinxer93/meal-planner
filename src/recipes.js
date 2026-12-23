@@ -17,7 +17,6 @@ import {
   state,
   currentTimestamp,
   scrollElementToTop,
-  clearPlannerCache,
   captureViewport,
   restoreViewport,
 } from './state.js'
