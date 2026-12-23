@@ -43,6 +43,7 @@ meal-planner/
 │   └── styles.css
 ├── scripts/                   # snapshot export and restore, icon export
 ├── test/                      # unit tests (npm test)
+├── browser-tests/             # tests in a real browser (npm run test:browser)
 ├── .github/workflows/ci.yml  # automatic checks on GitHub
 └── supabase/
     ├── migrations/            # baseline, then later migrations
@@ -146,10 +147,13 @@ The static output is written to `dist/`.
 npm run format:check
 npm run lint
 npm test
+npm run test:browser
 npm run build
 ```
 
-GitHub Actions runs the same four on every push to `test` or `main` (`.github/workflows/ci.yml`). It reports problems but does not stop a Cloudflare deployment.
+The browser tests open the built app in the installed Edge or Chrome, with a fake server in place of Supabase, so they never touch real data. They cover request counts, unsaved text, quick and late saves, messages and the cursor. When the app starts using a new database function, add it to `browser-tests/fake-server.js`.
+
+GitHub Actions runs the same five on every push to `test` or `main` (`.github/workflows/ci.yml`). It reports problems but does not stop a Cloudflare deployment.
 
 ### Icons
 

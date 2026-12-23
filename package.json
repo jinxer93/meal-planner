@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test",
+    "test": "node --test test/*.test.js",
+    "test:browser": "node browser-tests/build.js && node --test browser-tests/*.test.js",
     "format": "biome format --write .",
     "format:check": "biome format .",
     "lint": "biome lint --error-on-warnings .",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
+    "playwright-core": "1.65.2",
     "vite": "^7.0.0"
   },
   "engines": {

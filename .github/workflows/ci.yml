@@ -35,6 +35,9 @@ jobs:
       - name: Unit tests
         if: ${{ !cancelled() }}
         run: npm test
+      - name: Browser tests
+        if: ${{ !cancelled() }}
+        run: npm run test:browser
       - name: Build
         if: ${{ !cancelled() }}
         run: npm run build
