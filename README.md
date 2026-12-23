@@ -26,7 +26,7 @@ meal-planner/
 │   ├── _headers               # security headers (Cloudflare Pages)
 │   ├── manifest.webmanifest   # app name, icons and colours for the home screen
 │   └── icons/                 # browser tab and home-screen icons
-├── assets/app-icon.svg        # source drawing of the home-screen icon
+├── assets/                    # source drawings of the home-screen icon
 ├── src/
 │   ├── main.js                # session, bootstrap, background refresh
 │   ├── shell.js               # login, tabs, footer, view loading
@@ -41,7 +41,7 @@ meal-planner/
 │   ├── state.js, refresh.js   # shared state, cross-module refresh hooks
 │   ├── supabase.js, date.js, ui.js, dialogs.js, theme.js
 │   └── styles.css
-├── scripts/                   # snapshot export and restore
+├── scripts/                   # snapshot export and restore, icon export
 ├── test/                      # unit tests (npm test)
 ├── .github/workflows/ci.yml  # automatic checks on GitHub
 └── supabase/
@@ -150,6 +150,10 @@ npm run build
 ```
 
 GitHub Actions runs the same four on every push to `test` or `main` (`.github/workflows/ci.yml`). It reports problems but does not stop a Cloudflare deployment.
+
+### Icons
+
+The drawings are `assets/app-icon.svg`, `assets/app-icon-round.svg` (smaller dishes, for round Android icons) and `public/icons/tab.svg` (browser tab). After editing one, run `npm run icons` to recreate the PNG files. It uses the installed Edge or Chrome.
 
 ## 6. Deploy to Cloudflare Pages
 

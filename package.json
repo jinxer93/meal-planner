@@ -11,6 +11,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "lint": "biome lint --error-on-warnings .",
+    "icons": "node scripts/export-icons.mjs",
     "db:export": "node scripts/db-export.mjs",
     "db:restore:sql": "node scripts/db-restore-sql.mjs"
   },
